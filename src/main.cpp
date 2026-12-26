@@ -12,6 +12,7 @@
 #include <d3d11.h>
 
 #include "imgui.h"
+#include "imgui_internal.h"
 #include "imgui_impl_win32.h"
 #include "imgui_impl_dx11.h"
 
@@ -168,7 +169,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int)
 
     // Command line: GEX.exe [--tray] [--analyze] ["D:\Some\Folder"]
     std::wstring startPath;
-    bool startInTray = false, analyze = false, restarted = false;
+    bool startInTray = false, analyze = false, restarted = false, secondary = false;
     {
         int argc = 0;
         LPWSTR* argv = ::CommandLineToArgvW(::GetCommandLineW(), &argc);
@@ -176,6 +177,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int)
         {
             const std::wstring a = argv[i];
             if (a == L"--tray") startInTray = true;
+            else if (a == L"--window") secondary = true;   // an extra window opened from GEX (Ctrl+N, Win+Shift+E)
             else if (a == L"--analyze") analyze = true;
             else if (a == L"--restarted") restarted = true;   // "Restart as administrator": the old GEX is closing
             else startPath = a;
@@ -183,7 +185,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int)
         if (argv) ::LocalFree(argv);
     }
     // Only one GEX: a second start (shortcut, Win+Shift+E, "Open with") goes to the running one.
-    if (gex::sys::ForwardToRunningInstance(startPath, !restarted))
+    gex::sys::SetSecondary(secondary);
+    if (!secondary && gex::sys::ForwardToRunningInstance(startPath, !restarted))
     {
         ::OleUninitialize();
         return 0;
@@ -200,7 +203,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int)
     wc.hIcon = ::LoadIconW(hInstance, MAKEINTRESOURCEW(1));
     if (!wc.hIcon) wc.hIcon = ::LoadIconW(nullptr, (LPCWSTR)IDI_APPLICATION);
     wc.hCursor = ::LoadCursorW(nullptr, (LPCWSTR)IDC_ARROW);
-    wc.lpszClassName = L"GEX_MainWindow";
+    wc.lpszClassName = gex::sys::WindowClassName();
     ::RegisterClassExW(&wc);
     const std::wstring title = gex::IsProcessElevated() ? L"GEX - Graphical Explorer (Administrator)" : L"GEX - Graphical Explorer";
     HWND hwnd = ::CreateWindowW(wc.lpszClassName, title.c_str(), WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
@@ -217,6 +220,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int)
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
     io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableKeyboard; // GEX handles arrow keys itself (Explorer-like)
+    ImGui::GetCurrentContext()->ConfigNavWindowingKeyNext = 0;   // Ctrl+Tab switches GEX tabs, not ImGui windows
+    ImGui::GetCurrentContext()->ConfigNavWindowingKeyPrev = 0;
 
     ImGui_ImplWin32_Init(hwnd);
     ImGui_ImplDX11_Init(g_device, g_context);
@@ -225,11 +230,17 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int)
     gex::App app;
     gex::sys::Events events;
     events.onActivate = []() { gex::sys::ShowMainWindow(); g_lastInput = ::GetTickCount64(); };
+    // Win+Shift+E: a hidden or minimized GEX comes back; one already on screen gets a new window (like Win+E)
+    events.onHotkey = [&app]() {
+        if (gex::sys::MainWindowVisible() && app.HotkeyOpensNewWindow()) gex::sys::LaunchNewWindow(std::wstring());
+        else gex::sys::ShowMainWindow();
+        g_lastInput = ::GetTickCount64();
+    };
     events.onSettings = [&app]() { gex::sys::ShowMainWindow(); app.OpenSettings(); g_lastInput = ::GetTickCount64(); };
     events.onExit = [&app]() { app.RequestQuit(); };
     events.onOpenPath = [&app](const std::wstring& p) { app.OpenPath(p); };
     gex::sys::Init(hwnd, events);
-    app.SetStartArgs(startInTray, analyze);
+    app.SetStartArgs(startInTray && !secondary, analyze, secondary);
     app.Init(hwnd, startPath);               // sets colors/metrics, tray icon and hotkey
     ImGuiStyle& style = ImGui::GetStyle();
     style.FontSizeBase = 16.0f;

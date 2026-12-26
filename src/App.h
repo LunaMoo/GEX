@@ -61,8 +61,12 @@ namespace gex
         bool  dualEnabled = false;        // Explorer mode: side-by-side panes available (Commander style)
         bool  dualVisible = true;         // ...and currently shown
         float paneSplit = 0.5f;
-        std::wstring otherPanePath;       // folder of the pane that was not active
+        std::wstring otherPanePath;       // folder of the pane that was not active (older settings)
         int   activePane = 0;             // 0 = left, 1 = right
+        bool  tabsEnabled = true;         // Explorer mode: tabs above the file list
+        std::wstring tabs[2];             // open tabs per side, '|' separated
+        int   tabIdx[2] = { 0, 0 };
+        bool  hotkeyNewWindow = true;     // the global shortcut opens another window when GEX is already on screen
         // desktop integration
         bool  trayIcon = true;
         bool  closeToTray = true;
@@ -139,7 +143,9 @@ namespace gex
         void OpenSettings() { m_showSettings = true; }
         void RequestQuit() { m_quit = true; }
         void OpenPath(const std::wstring& path);     // from the command line or a second GEX.exe
-        void SetStartArgs(bool tray, bool analyze) { m_startHidden = tray; m_startAnalyze = analyze; }
+        void SetStartArgs(bool tray, bool analyze, bool secondary = false) { m_startHidden = tray; m_startAnalyze = analyze; m_secondary = secondary; }
+        bool HotkeyOpensNewWindow() const { return m_set.hotkeyNewWindow; }
+        bool IsSecondary() const { return m_secondary; }
 
         // shell::DropHandler: files dragged onto the GEX window
         uint32_t OnDragOver(const std::vector<std::wstring>& paths, int x, int y, uint32_t keys, uint32_t allowed) override;
@@ -173,7 +179,7 @@ namespace gex
         bool PasteClipboardAsFile(Node* dir, uint32_t kind);
 
         // ---- side-by-side panes (Explorer mode, optional). The active pane lives in the normal
-        // members (m_tree, m_cur, selection...); the other one is kept in m_pane and swapped in to draw it.
+        // members (m_tree, m_cur, selection...); the other side's current tab is kept in m_tabs and swapped in to draw it.
         struct PaneState
         {
             std::unique_ptr<FileTree> tree;
@@ -186,12 +192,29 @@ namespace gex
             char filter[256] = {};
             std::unique_ptr<Watcher> watcher;
             std::unordered_set<const Node*> treeOpen;
+            std::wstring lazyPath;        // folder to open when the tab is first shown
+            int uid = 0;
         };
         bool DualActive() const { return IsBrowse() && m_set.dualEnabled && m_set.dualVisible; }
-        void SwapPane();
-        void InitOtherPane();
-        void ReleaseOtherPane();
+        void SwapPane();                              // active side <-> other side's current tab
+        void AdoptSwappedSide();                      // after SwapPane(): make the other side the active one
+        void SwapState(PaneState& p);
+        std::unique_ptr<PaneState> MakePane(const std::wstring& path);
+        PaneState& OtherPane() { const int s = 1 - m_activePane; return *m_tabs[s][(size_t)m_tabIdx[s]]; }
+        const PaneState& OtherPane() const { const int s = 1 - m_activePane; return *m_tabs[s][(size_t)m_tabIdx[s]]; }
+        void OpenCurrent();                           // load (first time) or refresh the folder in the members, start watching
+        void ShowOtherSide();
         std::wstring PanePath(int index) const;
+        std::wstring StatePath(const PaneState& p) const;
+        void InitTabs();
+        void SaveTabs();
+        void NewTab(int side, const std::wstring& path, bool activate);
+        void SelectTab(int side, int index);
+        void CloseTab(int side, int index);
+        void CloseOtherTabs();
+        void DrawTabBar(int side);
+        void ProcessTabRequests();
+        void OpenNewWindow(const std::wstring& path);
         void DrawPaneHeader(int index);
         void DrawPane(int index, ImVec2 size);
         void DrawFolderContents(ImVec2 size, int paneIndex);
@@ -321,7 +344,20 @@ namespace gex
         bool                      m_startWithWindows = false;
 
         // side-by-side panes
-        PaneState                 m_pane;               // the inactive pane
+        // tabs: m_tabs[side][i]. The active side's current tab lives in the members (its slot holds an
+        // empty placeholder); every other tab keeps its state in its slot.
+        std::vector<std::unique_ptr<PaneState>> m_tabs[2];
+        int                       m_tabIdx[2] = { 0, 0 };
+        int                       m_tabUid = 0;
+        int                       m_tabForceSel[2] = { -1, -1 };
+        int                       m_tabSelSide = -1, m_tabSelIdx = -1, m_tabCloseSide = -1, m_tabCloseIdx = -1;
+        struct NewTabReq { int side; std::wstring path; bool activate; };
+        std::vector<NewTabReq>    m_newTabReqs;
+        int                       m_tabCycleReq = 0;
+        bool                      m_closeOtherTabsReq = false;
+        bool                      m_dualWas = false;
+        std::wstring              m_lazyPath;           // members' part of PaneState
+        bool                      m_secondary = false;  // an extra window (no tray, no hotkey, session not saved)
         int                       m_activePane = 0;     // 0 = left, 1 = right
         bool                      m_paneSwitchReq = false, m_swapSidesReq = false;
         int                       m_focusPaneReq = -1;

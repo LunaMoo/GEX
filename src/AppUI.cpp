@@ -107,6 +107,9 @@ namespace gex
         {
             if (m_set.analyzerMode)
             {
+                if (ImGui::MenuItem("New window", "Ctrl+N")) OpenNewWindow(IsBrowse() ? PanePath(m_activePane) : std::wstring());
+                if (IsBrowse() && m_set.tabsEnabled && ImGui::MenuItem("New tab", "Ctrl+T")) m_newTabReqs.push_back({ m_activePane, PanePath(m_activePane), true });
+                ImGui::Separator();
                 if (ImGui::MenuItem(IL(ICON_FOLDER_OPEN, "Analyze folder...").c_str())) m_deferred = Deferred::PickFolder;
                 if (ImGui::BeginMenu(IL(ICON_DRIVE, "Analyze drive").c_str()))
                 {
@@ -684,6 +687,9 @@ namespace gex
         ImGui::Separator();
         if (ImGui::MenuItem(IL(ICON_OPEN_EXTERNAL, "Open").c_str(), "Enter")) DoOpen(P);
         if (single && !isDir && ImGui::MenuItem(IL(ICON_OPEN_WITH, "Open with...").c_str())) shell::OpenWith(P[0]);
+        if (single && isDir && IsBrowse() && m_set.tabsEnabled && ImGui::MenuItem(IL(ICON_FOLDER_OPEN, "Open in new tab").c_str(), "Middle click"))
+            m_newTabReqs.push_back({ m_activePane, P[0], true });
+        if (single && isDir && ImGui::MenuItem(IL(ICON_OPEN_EXTERNAL, "Open in new window").c_str())) OpenNewWindow(P[0]);
         if (ImGui::MenuItem(IL(ICON_FOLDER_OPEN, "Show in Windows Explorer").c_str())) shell::ShowInExplorer(P);
         if (!IsBrowse() && m_set.tabTreemap && node && node->IsDir() && ImGui::MenuItem(IL(ICON_TILES, "Open in Treemap").c_str())) { m_tmRoot = node; m_requestTab = Tab_Treemap; }
         if (node && node->parent != m_cur && ImGui::MenuItem(IL(ICON_CHEVRON, "Go to location in GEX").c_str())) Reveal(node);
@@ -965,6 +971,9 @@ namespace gex
                 { "Ctrl+F5", "Rescan everything" }, { "Ctrl+F", "Filter current folder" }, { "Ctrl+L, F4, Alt+D", "Type a path" },
                 { "Win+Shift+E (anywhere)", "Open GEX (change it in Settings)" }, { "Ctrl+M", "Switch Explorer / Analyzer mode" },
                 { "Ctrl+,", "Settings" }, { "Ctrl+`", "Show / hide the command line (Explorer mode)" }, { "Ctrl+V with a picture or text", "Paste it as a .png / .txt file" },
+                { "Ctrl+N", "New window (the folder you are in)" },
+                { "Ctrl+T / Ctrl+W", "New tab / close tab" }, { "Ctrl+Tab / Ctrl+Shift+Tab", "Next / previous tab" },
+                { "Middle click a folder", "Open it in a new tab" },
                 { "Ctrl+Shift+D", "Side by side on / off (turn it on in Settings first)" },
                 { "Side by side: Tab", "Switch side (Ctrl+U swaps the sides)" },
                 { "Side by side: F5 / F6", "Copy / move the selection to the other side" },
@@ -1023,6 +1032,8 @@ namespace gex
                 check("Show system files", &m_set.showSystem);
                 check("Right click opens the Windows menu", &m_set.nativeMenuByDefault, "Otherwise GEX's own menu, with \"Show more options\" for the Windows one");
                 ImGui::SeparatorText("System tray and shortcut");
+                if (m_secondary) ImGui::TextColored(Hex(0xFFC857), "This is an extra window: change the tray and shortcut options in the main GEX window.");
+                ImGui::BeginDisabled(m_secondary);
                 system |= check("Icon in the system tray", &m_set.trayIcon, "GEX keeps running in the tray and opens instantly");
                 ImGui::BeginDisabled(!m_set.trayIcon);
                 system |= check("Closing the window keeps GEX in the tray", &m_set.closeToTray);
@@ -1069,6 +1080,15 @@ namespace gex
                 else if (m_hotkeyOk) ImGui::TextColored(Hex(0x3DDC97), "%s opens GEX from anywhere.", name.c_str());
                 else ImGui::TextColored(Hex(0xFF8A8A), "%s is already used by Windows or another program - pick another key.", name.c_str());
                 if (m_set.hotkeyVk && m_set.hotkeyMods == 0) ImGui::TextColored(Hex(0xFFC857), "Tip: add Win, Ctrl or Alt, or the key stops working while typing elsewhere.");
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextUnformatted("When GEX is already on screen, the shortcut:");
+                int nw = m_set.hotkeyNewWindow ? 0 : 1;
+                ImGui::SameLine();
+                if (ImGui::RadioButton("opens a new window", &nw, 0)) { m_set.hotkeyNewWindow = true; dirty = true; }
+                ImGui::SameLine();
+                if (ImGui::RadioButton("brings GEX to the front", &nw, 1)) { m_set.hotkeyNewWindow = false; dirty = true; }
+                ImGui::SetItemTooltip("A hidden (tray) or minimized GEX always comes back first.\nCtrl+N opens a new window from inside GEX.");
+                ImGui::EndDisabled();
                 ImGui::EndTabItem();
             }
             if (ImGui::BeginTabItem("Explorer mode"))
@@ -1088,6 +1108,9 @@ namespace gex
                 if (check("Command line under the file list (Ctrl+`)", &m_set.consoleEnabled,
                           "Type cmd commands in the open folder and see the output of the programs you run from GEX") && m_set.consoleEnabled)
                     ShowConsole(true);
+                if (check("Tabs (Ctrl+T new, Ctrl+W close, Ctrl+Tab next)", &m_set.tabsEnabled,
+                          "Several folders in one window, like Windows 11 File Explorer.\nMiddle click a folder to open it in a new tab.") && !m_set.tabsEnabled)
+                    m_closeOtherTabsReq = true;
                 if (check("Side-by-side panes, Commander style (Ctrl+Shift+D)", &m_set.dualEnabled,
                           "Two folders next to each other like Norton / Total Commander.\n"
                           "Tab switches side, F5 copies and F6 moves to the other side, F7 new folder, F8 delete,\n"

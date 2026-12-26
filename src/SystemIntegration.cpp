@@ -19,6 +19,7 @@ namespace gex::sys
     static bool   g_hotkeyActive = false;
     static UINT   g_taskbarCreated = 0;
     static HANDLE g_instanceMutex = nullptr;
+    static bool   g_secondary = false;
 
     static constexpr UINT    kTrayMsg = WM_APP + 1;
     static constexpr UINT    kTrayId = 1;
@@ -26,6 +27,31 @@ namespace gex::sys
     static constexpr ULONG_PTR kCopyDataOpen = 0x47455801; // "GEX\1"
     static constexpr const wchar_t* kWindowClass = L"GEX_MainWindow";
     static constexpr const wchar_t* kRunKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+
+    void SetSecondary(bool secondary) { g_secondary = secondary; }
+    const wchar_t* WindowClassName() { return g_secondary ? L"GEX_ExtraWindow" : L"GEX_MainWindow"; }
+
+    bool LaunchNewWindow(const std::wstring& path)
+    {
+        wchar_t exe[MAX_PATH * 4];
+        const DWORD n = ::GetModuleFileNameW(nullptr, exe, (DWORD)(sizeof(exe) / sizeof(exe[0])));
+        if (!n) return false;
+        std::wstring cmd = L"\"" + std::wstring(exe, n) + L"\" --window";
+        if (!path.empty())
+        {
+            std::wstring p = path;
+            if (p.size() > 1 && p.back() == L'\\') p.push_back(L'\\');   // "C:\" would escape the closing quote
+            cmd += L" \"" + p + L"\"";
+        }
+        STARTUPINFOW si{};
+        si.cb = sizeof(si);
+        PROCESS_INFORMATION pi{};
+        if (!::CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) return false;
+        ::AllowSetForegroundWindow(pi.dwProcessId);
+        ::CloseHandle(pi.hThread);
+        ::CloseHandle(pi.hProcess);
+        return true;
+    }
 
     void Init(void* hwnd, Events events)
     {
@@ -61,6 +87,7 @@ namespace gex::sys
 
     void SetTrayIcon(bool visible)
     {
+        if (g_secondary) visible = false;
         if (visible == g_trayVisible || !g_hwnd) return;
         if (visible) g_trayVisible = AddTrayIcon();
         else
@@ -81,6 +108,7 @@ namespace gex::sys
     {
         HMENU menu = ::CreatePopupMenu();
         ::AppendMenuW(menu, MF_STRING, 1, L"Open GEX");
+        ::AppendMenuW(menu, MF_STRING, 5, L"New window");
         ::AppendMenuW(menu, MF_STRING, 2, L"Settings...");
         ::AppendMenuW(menu, MF_STRING | (StartsWithWindows() ? MF_CHECKED : 0), 4, L"Start with Windows");
         ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
@@ -96,6 +124,7 @@ namespace gex::sys
         if (cmd == 2 && g_events.onSettings) g_events.onSettings();
         if (cmd == 3 && g_events.onExit) g_events.onExit();
         if (cmd == 4) SetStartWithWindows(!StartsWithWindows());
+        if (cmd == 5) LaunchNewWindow(std::wstring());
     }
 
     // ------------------------------------------------------------------ window
@@ -120,6 +149,7 @@ namespace gex::sys
     {
         if (!g_hwnd) return false;
         if (g_hotkeyActive) { ::UnregisterHotKey(g_hwnd, kHotkeyId); g_hotkeyActive = false; }
+        if (g_secondary) return true;
         if (vk == 0) return true;
         g_hotkeyActive = ::RegisterHotKey(g_hwnd, kHotkeyId, (mods & 0xF) | MOD_NOREPEAT, vk) != FALSE;
         return g_hotkeyActive;
@@ -171,7 +201,7 @@ namespace gex::sys
         }
         if (msg == WM_HOTKEY && (int)wParam == kHotkeyId)
         {
-            if (g_events.onActivate) g_events.onActivate();
+            if (g_events.onHotkey) g_events.onHotkey(); else if (g_events.onActivate) g_events.onActivate();
             if (result) *result = 0;
             return true;
         }
@@ -190,8 +220,12 @@ namespace gex::sys
                 if (cds->lpData && cds->cbData >= sizeof(wchar_t))
                     path.assign((const wchar_t*)cds->lpData, cds->cbData / sizeof(wchar_t));
                 while (!path.empty() && path.back() == L'\0') path.pop_back();
-                if (g_events.onActivate) g_events.onActivate();
-                if (!path.empty() && g_events.onOpenPath) g_events.onOpenPath(path);
+                if (path.empty()) { if (g_events.onHotkey) g_events.onHotkey(); else if (g_events.onActivate) g_events.onActivate(); }
+                else
+                {
+                    if (g_events.onActivate) g_events.onActivate();
+                    if (g_events.onOpenPath) g_events.onOpenPath(path);
+                }
                 if (result) *result = TRUE;
                 return true;
             }

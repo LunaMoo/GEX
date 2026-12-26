@@ -35,6 +35,7 @@ namespace gex
         m_folderWatcher->SetNotify([]() { shell::WakeUiThread(); });   // redraw as soon as the open folder changes
         m_conRun.SetNotify([]() { shell::WakeUiThread(); });          // command line output arrives
         m_activePane = m_set.activePane;
+        InitTabs();
         ApplySystemSettings();
 
         // starting mode
@@ -56,14 +57,17 @@ namespace gex
     {
         if (m_set.explorerMode)
         {
+            const bool wasBrowse = IsBrowse() && m_tree && m_cur;
             SetMode(Mode_Explorer);
-            BrowseTo(path);
+            if (wasBrowse && m_set.tabsEnabled && !m_tabs[m_activePane].empty()) NewTab(m_activePane, path, true);   // like Explorer: a new tab
+            else BrowseTo(path);
         }
         else StartScan(path);
     }
 
     void App::ApplySystemSettings()
     {
+        if (m_secondary) return;   // the main window owns the tray icon and the shortcut
         sys::SetTrayIcon(m_set.trayIcon);
         sys::SetCloseToTray(m_set.closeToTray);
         m_hotkeyOk = sys::SetHotkey(m_set.hotkeyMods, m_set.hotkeyVk);
@@ -76,11 +80,14 @@ namespace gex
     {
         shell::RevokeDropTarget();
         if (IsBrowse() && m_tree && m_cur) m_set.browsePath = m_tree->FullPath(m_cur);
-        ReleaseOtherPane();   // remembers its folder
-        m_set.activePane = m_activePane;
         m_folderWatcher->Stop();
+        for (auto& side : m_tabs) for (auto& t : side) t->watcher->Stop();
         m_set.liveExclude = m_liveExcludeBuf;
-        SaveSettings();
+        if (!m_secondary)   // extra windows don't overwrite the main window's folders and tabs
+        {
+            SaveTabs();
+            SaveSettings();
+        }
         m_watcher.Stop();
         if (m_rbFuture.valid()) m_rbFuture.wait();
         m_scanner.Cancel();
@@ -150,6 +157,12 @@ namespace gex
             else if (key == "dualVisible") m_set.dualVisible = atoi(val.c_str()) != 0;
             else if (key == "paneSplit") m_set.paneSplit = std::clamp((float)atof(val.c_str()), 0.15f, 0.85f);
             else if (key == "otherPanePath") m_set.otherPanePath = ToWide(val);
+            else if (key == "tabsEnabled") m_set.tabsEnabled = atoi(val.c_str()) != 0;
+            else if (key == "tabs0") m_set.tabs[0] = ToWide(val);
+            else if (key == "tabs1") m_set.tabs[1] = ToWide(val);
+            else if (key == "tabIdx0") m_set.tabIdx[0] = atoi(val.c_str());
+            else if (key == "tabIdx1") m_set.tabIdx[1] = atoi(val.c_str());
+            else if (key == "hotkeyNewWindow") m_set.hotkeyNewWindow = atoi(val.c_str()) != 0;
             else if (key == "activePane") m_set.activePane = atoi(val.c_str()) == 1 ? 1 : 0;
             else if (key == "consoleSplit") m_set.consoleSplit = std::clamp((float)atof(val.c_str()), 0.1f, 0.8f);
             else if (key == "trayIcon") b(m_set.trayIcon);
@@ -191,6 +204,8 @@ namespace gex
         fprintf(f, "consoleEnabled=%d\nconsoleVisible=%d\nconsoleSplit=%.3f\n", m_set.consoleEnabled, m_set.consoleVisible, m_set.consoleSplit);
         fprintf(f, "dualEnabled=%d\ndualVisible=%d\npaneSplit=%.3f\notherPanePath=%s\nactivePane=%d\n", m_set.dualEnabled, m_set.dualVisible,
             m_set.paneSplit, ToUtf8(m_set.otherPanePath).c_str(), m_set.activePane);
+        fprintf(f, "tabsEnabled=%d\ntabs0=%s\ntabs1=%s\ntabIdx0=%d\ntabIdx1=%d\nhotkeyNewWindow=%d\n", m_set.tabsEnabled,
+            ToUtf8(m_set.tabs[0]).c_str(), ToUtf8(m_set.tabs[1]).c_str(), m_set.tabIdx[0], m_set.tabIdx[1], m_set.hotkeyNewWindow);
         fprintf(f, "trayIcon=%d\ncloseToTray=%d\nhotkeyMods=%u\nhotkeyVk=%u\n", m_set.trayIcon, m_set.closeToTray,
             (unsigned)m_set.hotkeyMods, (unsigned)m_set.hotkeyVk);
         for (int i = 0; i < Cat_COUNT; ++i)
@@ -858,13 +873,24 @@ namespace gex
         if (!IsBrowse() && m_scanner.IsRunning()) DrawScanProgress();
 
         const float statusH = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.y;
-        if (DualActive())
+        ProcessTabRequests();
+        const bool dual = DualActive();
+        if (dual != m_dualWas)
         {
-            InitOtherPane();
-            if (m_paneSwitchReq && m_pane.tree) { SwapPane(); m_activePane = 1 - m_activePane; m_focusListReq = true; m_syncTreeToCur = true; }
-            if (m_swapSidesReq) { m_activePane = 1 - m_activePane; m_focusListReq = true; }
+            if (dual) ShowOtherSide();
+            else OtherPane().watcher->Stop();
+            m_dualWas = dual;
         }
-        else { ReleaseOtherPane(); m_focusListReq = false; }
+        if (dual)
+        {
+            if (m_paneSwitchReq) { SwapPane(); AdoptSwappedSide(); m_focusListReq = true; m_syncTreeToCur = true; }
+            if (m_swapSidesReq)
+            {
+                std::swap(m_tabs[0], m_tabs[1]); std::swap(m_tabIdx[0], m_tabIdx[1]);
+                m_activePane = 1 - m_activePane; m_focusListReq = true;
+            }
+        }
+        else m_focusListReq = false;
         m_paneSwitchReq = m_swapSidesReq = false;
         if (IsBrowse())
         {
@@ -919,6 +945,15 @@ namespace gex
             ShowConsole(!m_set.consoleVisible);
         if (io.KeyCtrl && io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_D, false) && IsBrowse() && m_set.dualEnabled)
         { m_set.dualVisible = !m_set.dualVisible; SaveSettings(); }
+        if (IsBrowse() && m_set.tabsEnabled && io.KeyCtrl)
+        {
+            if (ImGui::IsKeyPressed(ImGuiKey_Tab, true)) m_tabCycleReq = io.KeyShift ? -1 : 1;
+            if (ImGui::IsKeyPressed(ImGuiKey_T, false) && !io.KeyShift) m_newTabReqs.push_back({ m_activePane, PanePath(m_activePane), true });
+            if (ImGui::IsKeyPressed(ImGuiKey_W, false) && !io.KeyShift)
+            { m_tabCloseSide = m_activePane; m_tabCloseIdx = m_tabIdx[m_activePane]; }
+        }
+        if (io.KeyCtrl && !io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_N, false))
+            OpenNewWindow(IsBrowse() ? PanePath(m_activePane) : std::wstring());
         if (text) return;
         if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_F)) m_focusFilter = true;
         const bool dual = DualActive();
@@ -1399,10 +1434,10 @@ namespace gex
                 PruneSelection();
             }
         }
-        if (DualActive() && m_pane.tree && m_pane.watcher && m_pane.watcher->IsRunning())
+        if (DualActive() && OtherPane().tree && OtherPane().watcher->IsRunning())
         {
             std::vector<FsEvent> events;
-            if (m_pane.watcher->Drain(events, 5000))
+            if (OtherPane().watcher->Drain(events, 5000))
             {
                 SwapPane();
                 for (const FsEvent& ev : events) ApplyEventToTree(ev);
@@ -1413,70 +1448,227 @@ namespace gex
         }
     }
 
-    // ===================================================================== side-by-side panes
-    void App::SwapPane()
+    // ===================================================================== side-by-side panes and tabs
+    std::unique_ptr<App::PaneState> App::MakePane(const std::wstring& path)
     {
-        std::swap(m_tree, m_pane.tree);
-        std::swap(m_cur, m_pane.cur);
-        std::swap(m_reveal, m_pane.reveal);
-        std::swap(m_back, m_pane.back);
-        std::swap(m_fwd, m_pane.fwd);
-        std::swap(m_sel, m_pane.sel);
-        std::swap(m_selSet, m_pane.selSet);
-        std::swap(m_explorerList, m_pane.list);
-        std::swap(m_filter, m_pane.filter);
-        std::swap(m_folderWatcher, m_pane.watcher);
-        std::swap(m_treeOpen, m_pane.treeOpen);
+        auto p = std::make_unique<PaneState>();
+        p->lazyPath = path;
+        p->uid = ++m_tabUid;
+        p->watcher.reset(new Watcher());
+        p->watcher->SetNotify([]() { shell::WakeUiThread(); });
+        return p;
+    }
+
+    void App::SwapState(PaneState& p)
+    {
+        std::swap(m_tree, p.tree);
+        std::swap(m_cur, p.cur);
+        std::swap(m_reveal, p.reveal);
+        std::swap(m_back, p.back);
+        std::swap(m_fwd, p.fwd);
+        std::swap(m_sel, p.sel);
+        std::swap(m_selSet, p.selSet);
+        std::swap(m_explorerList, p.list);
+        std::swap(m_filter, p.filter);
+        std::swap(m_folderWatcher, p.watcher);
+        std::swap(m_treeOpen, p.treeOpen);
+        std::swap(m_lazyPath, p.lazyPath);
+    }
+
+    void App::SwapPane() { SwapState(OtherPane()); }
+
+    // After SwapPane() the members hold the other side's tab and its slot holds the old active tab;
+    // move the slots so each side keeps its own tabs (the placeholder goes to the new active side).
+    void App::AdoptSwappedSide()
+    {
+        const int a = m_activePane, b = 1 - m_activePane;
+        auto& pa = m_tabs[a][(size_t)m_tabIdx[a]];
+        auto& pb = m_tabs[b][(size_t)m_tabIdx[b]];
+        std::swap(pa, pb);
+        std::swap(pa->uid, pb->uid);
+        m_activePane = b;
+    }
+
+    std::wstring App::StatePath(const PaneState& p) const
+    {
+        return (p.tree && p.cur) ? p.tree->FullPath(p.cur) : p.lazyPath;
     }
 
     std::wstring App::PanePath(int index) const
     {
-        if (index == m_activePane) return (m_tree && m_cur) ? m_tree->FullPath(m_cur) : std::wstring();
-        return (m_pane.tree && m_pane.cur) ? m_pane.tree->FullPath(m_pane.cur) : std::wstring();
+        if (index == m_activePane) return (m_tree && m_cur) ? m_tree->FullPath(m_cur) : m_lazyPath;
+        return StatePath(OtherPane());
     }
 
-    void App::InitOtherPane()
+    // The members hold a tab that is about to be shown: list its folder the first time, otherwise refresh it.
+    void App::OpenCurrent()
     {
-        if (m_pane.tree) return;
-        if (!m_pane.watcher)
-        {
-            m_pane.watcher.reset(new Watcher());
-            m_pane.watcher->SetNotify([]() { shell::WakeUiThread(); });
-        }
-        std::wstring path = m_set.otherPanePath;
+        if (m_tree && m_cur) { EnterFolder(m_cur); return; }
+        std::wstring path = m_lazyPath;
         shell::Stat st;
-        if (path.empty() || !shell::GetStat(path, st) || !st.isDir) path = (m_tree && m_cur) ? m_tree->FullPath(m_cur) : DefaultBrowsePath();
-        const std::wstring keepBrowse = m_set.browsePath;   // EnterFolder records the open folder: keep the active pane's
-        SwapPane();
+        if (path.empty() || !shell::GetStat(path, st)) path = DefaultBrowsePath();
+        m_lazyPath.clear();
         if (!BrowseTo(path, false)) BrowseTo(shell::KnownFolder(shell::Folder_Home), false);
+    }
+
+    void App::ShowOtherSide()
+    {
+        const std::wstring keepBrowse = m_set.browsePath;   // EnterFolder records the open folder: keep the active side's
+        SwapPane();
+        OpenCurrent();
         SwapPane();
         m_set.browsePath = keepBrowse;
     }
 
-    void App::ReleaseOtherPane()
+    void App::InitTabs()
     {
-        if (!m_pane.tree) return;
-        if (m_pane.cur) m_set.otherPanePath = m_pane.tree->FullPath(m_pane.cur);
-        if (m_pane.watcher) m_pane.watcher->Stop();
-        m_dropZones.clear(); m_dropZonesBuild.clear();   // may point into that tree
-        m_pane.tree.reset();
-        m_pane.cur = m_pane.reveal = nullptr;
-        m_pane.back.clear(); m_pane.fwd.clear();
-        m_pane.sel.clear(); m_pane.selSet.clear();
-        m_pane.list = ListState();
-        m_pane.filter[0] = 0;
-        m_pane.treeOpen.clear();
+        for (int s = 0; s < 2; ++s)
+        {
+            m_tabs[s].clear();
+            if (m_set.startFolder == 0 && m_set.tabsEnabled && !m_secondary && !m_set.tabs[s].empty())
+            {
+                const std::wstring& all = m_set.tabs[s];
+                size_t pos = 0;
+                while (pos <= all.size())
+                {
+                    size_t end = all.find(L'|', pos);
+                    if (end == std::wstring::npos) end = all.size();
+                    if (end > pos) m_tabs[s].push_back(MakePane(all.substr(pos, end - pos)));
+                    pos = end + 1;
+                }
+            }
+            if (m_tabs[s].empty())
+                m_tabs[s].push_back(MakePane(s == m_activePane ? std::wstring() : m_set.otherPanePath));
+            m_tabIdx[s] = std::clamp(m_set.tabIdx[s], 0, (int)m_tabs[s].size() - 1);
+            if (m_set.startFolder != 0 || !m_set.tabsEnabled) m_tabIdx[s] = 0;
+        }
+        // the active side's current tab is opened through the members (BrowseTo of the start folder)
+        PaneState& slot = *m_tabs[m_activePane][(size_t)m_tabIdx[m_activePane]];
+        slot.lazyPath.clear();
+    }
+
+    void App::SaveTabs()
+    {
+        for (int s = 0; s < 2; ++s)
+        {
+            std::wstring all;
+            for (size_t i = 0; i < m_tabs[s].size(); ++i)
+            {
+                std::wstring p;
+                if (s == m_activePane && (int)i == m_tabIdx[s])
+                    p = IsBrowse() ? PanePath(s) : m_set.browsePath;
+                else p = StatePath(*m_tabs[s][i]);
+                if (p.empty()) continue;
+                if (!all.empty()) all += L'|';
+                all += p;
+            }
+            m_set.tabs[s] = all;
+            m_set.tabIdx[s] = m_tabIdx[s];
+        }
+        m_set.otherPanePath = StatePath(OtherPane());
+        m_set.activePane = m_activePane;
+    }
+
+    void App::NewTab(int side, const std::wstring& path, bool activate)
+    {
+        const size_t at = (size_t)m_tabIdx[side] + 1;
+        m_tabs[side].insert(m_tabs[side].begin() + (ptrdiff_t)at, MakePane(path));
+        if (activate) SelectTab(side, (int)at);
+        else if (side == m_activePane || DualActive())
+        {
+            // load it in the background so the tab shows its folder name
+            PaneState& p = *m_tabs[side][at];
+            const std::wstring keepBrowse = m_set.browsePath;
+            SwapState(p);
+            OpenCurrent();
+            m_folderWatcher->Stop();   // hidden tabs are not watched
+            SwapState(p);
+            m_set.browsePath = keepBrowse;
+            m_tabForceSel[side] = m_tabIdx[side];
+        }
+    }
+
+    void App::SelectTab(int side, int index)
+    {
+        auto& tabs = m_tabs[side];
+        if (index < 0 || index >= (int)tabs.size()) return;
+        m_tabForceSel[side] = index;
+        if (index == m_tabIdx[side]) return;
+        m_dropZones.clear(); m_dropZonesBuild.clear();
+        if (side == m_activePane)
+        {
+            m_folderWatcher->Stop();                          // the tab being hidden
+            SwapState(*tabs[(size_t)m_tabIdx[side]]);           // members -> its slot (the placeholder comes back)
+            m_tabIdx[side] = index;
+            SwapState(*tabs[(size_t)index]);                    // new tab -> members
+            m_ctxBgDir = nullptr;
+            m_syncTreeToCur = true;
+            m_focusListReq = DualActive();
+            OpenCurrent();
+        }
+        else
+        {
+            OtherPane().watcher->Stop();
+            m_tabIdx[side] = index;
+            if (DualActive()) ShowOtherSide();
+        }
+    }
+
+    void App::CloseTab(int side, int index)
+    {
+        auto& tabs = m_tabs[side];
+        if (tabs.size() < 2 || index < 0 || index >= (int)tabs.size()) return;
+        if (index == m_tabIdx[side]) SelectTab(side, index + 1 < (int)tabs.size() ? index + 1 : index - 1);
+        tabs[(size_t)index]->watcher->Stop();
+        m_dropZones.clear(); m_dropZonesBuild.clear();
+        tabs.erase(tabs.begin() + index);
+        if (index < m_tabIdx[side]) --m_tabIdx[side];
+        m_tabForceSel[side] = m_tabIdx[side];
+    }
+
+    void App::CloseOtherTabs()
+    {
+        for (int s = 0; s < 2; ++s)
+            for (int i = (int)m_tabs[s].size() - 1; i >= 0; --i)
+                if (i != m_tabIdx[s]) CloseTab(s, i);
+    }
+
+    // Tab changes asked for while drawing are applied here, between frames' views (nothing swapped).
+    void App::ProcessTabRequests()
+    {
+        if (!IsBrowse())
+        {
+            m_newTabReqs.clear(); m_tabSelSide = m_tabCloseSide = -1; m_tabCycleReq = 0; m_closeOtherTabsReq = false;
+            return;
+        }
+        if (m_closeOtherTabsReq) { m_closeOtherTabsReq = false; CloseOtherTabs(); }
+        for (auto& r : m_newTabReqs) NewTab(r.side, r.path, r.activate);
+        m_newTabReqs.clear();
+        if (m_tabSelSide >= 0) SelectTab(m_tabSelSide, m_tabSelIdx);
+        if (m_tabCloseSide >= 0) CloseTab(m_tabCloseSide, m_tabCloseIdx);
+        m_tabSelSide = m_tabCloseSide = -1;
+        if (m_tabCycleReq)
+        {
+            const int n = (int)m_tabs[m_activePane].size();
+            SelectTab(m_activePane, ((m_tabIdx[m_activePane] + m_tabCycleReq) % n + n) % n);
+            m_tabCycleReq = 0;
+        }
     }
 
     void App::RefreshBothPanes()
     {
         if (m_cur) ShallowRefresh(m_cur);
-        if (!m_pane.tree || !m_pane.cur) return;
+        if (!DualActive() || !OtherPane().tree || !OtherPane().cur) return;
         SwapPane();
         ShallowRefresh(m_cur);
         if (m_cur && m_cur->IsRemoved()) { Node* p = m_cur; while (p && p->IsRemoved()) p = p->parent; m_cur = p ? p : m_tree->root; }
         PruneSelection();
         SwapPane();
+    }
+
+    void App::OpenNewWindow(const std::wstring& path)
+    {
+        if (!sys::LaunchNewWindow(path)) { m_errorText = "Could not open a new GEX window."; m_openError = true; }
     }
 
     // F5 / F6: copy or move the selection to the other pane's folder (asks first, target editable)

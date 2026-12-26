@@ -13,13 +13,18 @@ namespace gex::sys
 
     struct Events
     {
-        std::function<void()> onActivate;                    // tray click / hotkey: show GEX
+        std::function<void()> onActivate;                    // tray click: show GEX
+        std::function<void()> onHotkey;                      // global shortcut, or GEX.exe started again without a path
         std::function<void()> onSettings;                    // tray menu "Settings"
         std::function<void()> onExit;                        // tray menu "Exit"
         std::function<void(const std::wstring&)> onOpenPath; // another GEX.exe was started with a path
     };
 
     void Init(void* hwnd, Events events);
+    // Extra windows are separate GEX processes started with --window: no tray, no hotkey, own window class.
+    void SetSecondary(bool secondary);
+    const wchar_t* WindowClassName();
+    bool LaunchNewWindow(const std::wstring& path);   // start "GEX.exe --window [path]"
     void Shutdown();
 
     // Must be called first in WndProc. Handles tray clicks, the hotkey, close-to-tray and

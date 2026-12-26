@@ -298,6 +298,8 @@ namespace gex
                             io.MouseDragMaxDistanceSqr[0] < 16.0f)
                         { SelectOnly(n); st.anchor = i; }
                         if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && !io.KeyCtrl && !io.KeyShift) Activate(n);
+                        if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Middle) && n->IsDir() && IsBrowse() && m_set.tabsEnabled)
+                            m_newTabReqs.push_back({ m_drawingPane ? (m_listKeysAllowed ? m_activePane : 1 - m_activePane) : m_activePane, m_tree->FullPath(n), false });
                         if (ImGui::IsItemActive() && m_dragArmed && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 10.0f * m_uiScale))
                         {
                             m_dragArmed = false;
@@ -798,7 +800,7 @@ namespace gex
         const float consoleH = console ? std::clamp(avail.y * m_set.consoleSplit, 90.0f * m_uiScale, std::max(90.0f * m_uiScale, avail.y - 120.0f * m_uiScale)) : 0.0f;
         const float listH = console ? avail.y - consoleH - splitterH : 0.0f;
 
-        if (DualActive() && m_pane.tree)
+        if (DualActive() && OtherPane().tree)
         {
             const float gap = 6.0f * m_uiScale;
             const float w0 = std::floor(std::clamp(avail.x * m_set.paneSplit, 120.0f * m_uiScale, std::max(120.0f * m_uiScale, avail.x - 120.0f * m_uiScale - gap)));
@@ -817,7 +819,11 @@ namespace gex
             ImGui::SameLine(0, 0);
             DrawPane(1, ImVec2(0, listH));
         }
-        else DrawFolderContents(ImVec2(0, listH), -1);
+        else
+        {
+            if (m_set.tabsEnabled) DrawTabBar(m_activePane);
+            DrawFolderContents(ImVec2(0, listH), -1);
+        }
 
         if (!console) return;
         ImGui::InvisibleButton("##consplit", ImVec2(avail.x, splitterH));
@@ -843,6 +849,7 @@ namespace gex
         ImGui::PushStyleColor(ImGuiCol_Border, active ? ImVec4(0.69f, 0.42f, 1.0f, 0.9f) : ImGui::GetStyleColorVec4(ImGuiCol_Border));
         ImGui::BeginChild(index == 0 ? "##paneL" : "##paneR", size, ImGuiChildFlags_Borders);
         ImGui::PopStyleColor();
+        if (m_set.tabsEnabled) DrawTabBar(index);
         DrawPaneHeader(index);
         DrawFolderContents(ImVec2(0, 0), index);
         // any click inside this side makes it the active one (keeps whatever the click did)
@@ -853,9 +860,60 @@ namespace gex
         m_listKeysAllowed = true;
         if (swapped)
         {
-            if (clicked) { m_activePane = index; m_syncTreeToCur = true; }
+            if (clicked) { AdoptSwappedSide(); m_syncTreeToCur = true; }
             else SwapPane();
         }
+    }
+
+    // Tabs of one side. While a side is drawn its current tab is in the members.
+    void App::DrawTabBar(int side)
+    {
+        auto& tabs = m_tabs[side];
+        ImGui::PushID(1000 + side);
+        if (ImGui::BeginTabBar("##tabs", ImGuiTabBarFlags_FittingPolicyShrink | ImGuiTabBarFlags_TabListPopupButton))
+        {
+            for (int i = 0; i < (int)tabs.size(); ++i)
+            {
+                const PaneState& p = *tabs[(size_t)i];
+                const bool current = i == m_tabIdx[side];
+                std::wstring full;
+                std::string name;
+                if (current) { full = (m_tree && m_cur) ? m_tree->FullPath(m_cur) : m_lazyPath; if (m_cur && m_cur->parent) name = m_cur->name; }
+                else { full = StatePath(p); if (p.cur && p.cur->parent) name = p.cur->name; }
+                if (name.empty()) name = ToUtf8(FileNameOf(full).empty() ? full : FileNameOf(full));
+                if (name.empty()) name = "?";
+                char label[600];
+                snprintf(label, sizeof(label), "%s###tab%d", name.c_str(), p.uid);
+                bool open = true;
+                const ImGuiTabItemFlags f = m_tabForceSel[side] == i ? ImGuiTabItemFlags_SetSelected : 0;
+                const bool sel = ImGui::BeginTabItem(label, tabs.size() > 1 ? &open : nullptr, f | ImGuiTabItemFlags_NoTooltip);
+                if (ImGui::IsItemHovered())
+                {
+                    ImGui::SetTooltip("%s", ToUtf8(full).c_str());
+                    if (ImGui::IsMouseClicked(ImGuiMouseButton_Middle) && tabs.size() > 1) { m_tabCloseSide = side; m_tabCloseIdx = i; }
+                }
+                if (ImGui::BeginPopupContextItem("##tabctx"))
+                {
+                    if (ImGui::MenuItem("New tab", "Ctrl+T")) m_newTabReqs.push_back({ side, full, true });
+                    if (ImGui::MenuItem("Open in new window", "Ctrl+N")) OpenNewWindow(full);
+                    ImGui::Separator();
+                    if (ImGui::MenuItem("Close tab", "Ctrl+W", false, tabs.size() > 1)) { m_tabCloseSide = side; m_tabCloseIdx = i; }
+                    ImGui::EndPopup();
+                }
+                if (sel)
+                {
+                    if (!current && m_tabForceSel[side] < 0) { m_tabSelSide = side; m_tabSelIdx = i; }   // clicked
+                    ImGui::EndTabItem();
+                }
+                if (!open) { m_tabCloseSide = side; m_tabCloseIdx = i; }
+            }
+            if (ImGui::TabItemButton("+", ImGuiTabItemFlags_Trailing | ImGuiTabItemFlags_NoTooltip))
+                m_newTabReqs.push_back({ side, (m_tree && m_cur) ? m_tree->FullPath(m_cur) : std::wstring(), true });
+            ImGui::SetItemTooltip("New tab (Ctrl+T)");
+            ImGui::EndTabBar();
+        }
+        m_tabForceSel[side] = -1;
+        ImGui::PopID();
     }
 
     void App::DrawPaneHeader(int index)

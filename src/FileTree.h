@@ -20,6 +20,8 @@ namespace gex
         NF_Error   = 1 << 2,   // could not enumerate (access denied, ...)
         NF_Removed = 1 << 3,   // detached from the tree; pointer stays valid until the tree dies
         NF_Partial = 1 << 4,   // scan was cancelled before this folder was enumerated
+        NF_Shallow = 1 << 5,   // Explorer mode: folder contents not listed yet
+        NF_SizeUnknown = 1 << 6, // Explorer mode: folder size not calculated (size shows as blank)
     };
 
     struct Node

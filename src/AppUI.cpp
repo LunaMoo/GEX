@@ -105,16 +105,20 @@ namespace gex
         ImGui::TextColored(Hex(0xB06BFF), "GEX");
         if (ImGui::BeginMenu("File"))
         {
-            if (ImGui::MenuItem(IL(ICON_FOLDER_OPEN, "Analyze folder...").c_str())) m_deferred = Deferred::PickFolder;
-            if (ImGui::BeginMenu(IL(ICON_DRIVE, "Analyze drive").c_str()))
+            if (m_set.analyzerMode)
             {
-                for (auto& d : m_drives)
-                    if (ImGui::MenuItem(d.label.c_str(), nullptr, false, d.ready)) StartScan(d.root);
-                ImGui::EndMenu();
+                if (ImGui::MenuItem(IL(ICON_FOLDER_OPEN, "Analyze folder...").c_str())) m_deferred = Deferred::PickFolder;
+                if (ImGui::BeginMenu(IL(ICON_DRIVE, "Analyze drive").c_str()))
+                {
+                    for (auto& d : m_drives)
+                        if (ImGui::MenuItem(d.label.c_str(), nullptr, false, d.ready)) StartScan(d.root);
+                    ImGui::EndMenu();
+                }
+                if (IsBrowse() && m_tree && m_cur && ImGui::MenuItem(IL(ICON_PIE, "Analyze this folder").c_str())) StartScan(m_tree->FullPath(m_cur));
+                if (!IsBrowse() && ImGui::MenuItem(IL(ICON_REFRESH, "Rescan everything").c_str(), "Ctrl+F5", false, m_tree != nullptr)) StartScan(m_tree->rootPath);
+                if (ImGui::MenuItem(IL(ICON_STOP, "Stop scan").c_str(), nullptr, false, m_scanner.IsRunning())) m_scanner.Cancel();
+                ImGui::Separator();
             }
-            if (ImGui::MenuItem(IL(ICON_REFRESH, "Rescan everything").c_str(), "Ctrl+F5", false, m_tree != nullptr)) StartScan(m_tree->rootPath);
-            if (ImGui::MenuItem(IL(ICON_STOP, "Stop scan").c_str(), nullptr, false, m_scanner.IsRunning())) m_scanner.Cancel();
-            ImGui::Separator();
             {
                 std::string label = IL(ICON_DELETE, "Empty Recycle Bin...");
                 if (m_rbKnown) label += m_rb.count ? "  (" + FormatSize(m_rb.size) + ")" : "  (empty)";
@@ -124,11 +128,16 @@ namespace gex
             ImGui::Separator();
             if (ImGui::MenuItem(IL(ICON_SHIELD, "Restart as administrator").c_str(), nullptr, false, !m_elevated))
             {
-                std::wstring args = m_tree ? L"\"" + m_tree->rootPath + (m_tree->rootPath.back() == L'\\' ? L"\\" : L"") + L"\"" : L"";
+                // --restarted: the new GEX must not hand over to this one (single instance) while it is closing
+                const std::wstring where = (m_tree && m_cur) ? m_tree->FullPath(m_cur) : std::wstring();
+                std::wstring args = IsBrowse() ? L"--restarted" : L"--restarted --analyze";
+                if (!where.empty()) args += L" \"" + where + (where.back() == L'\\' ? L"\\" : L"") + L"\"";
                 if (shell::RelaunchAsAdmin(args)) m_quit = true;
             }
             ImGui::Separator();
-            if (ImGui::MenuItem("Exit", "Alt+F4")) m_quit = true;
+            if (ImGui::MenuItem(IL(ICON_SETTINGS, "Settings...").c_str(), "Ctrl+,")) m_showSettings = true;
+            ImGui::Separator();
+            if (ImGui::MenuItem("Exit")) m_quit = true;
             ImGui::EndMenu();
         }
         if (ImGui::BeginMenu("Edit"))
@@ -137,7 +146,16 @@ namespace gex
             const bool any = !paths.empty();
             if (ImGui::MenuItem(IL(ICON_CUT, "Cut").c_str(), "Ctrl+X", false, any)) DoCopy(paths, true);
             if (ImGui::MenuItem(IL(ICON_COPY, "Copy").c_str(), "Ctrl+C", false, any)) DoCopy(paths, false);
-            if (ImGui::MenuItem(IL(ICON_PASTE, "Paste").c_str(), "Ctrl+V", false, m_cur && shell::ClipboardHasFiles())) DoPaste(m_cur);
+            {
+                const uint32_t clip = shell::ClipboardContent();
+                const bool canPaste = (clip & shell::kClipFiles) || (m_set.pasteAsFile && (clip & (shell::kClipImage | shell::kClipText)));
+                if (ImGui::MenuItem(IL(ICON_PASTE, "Paste").c_str(), "Ctrl+V", false, m_cur && canPaste)) DoPaste(m_cur);
+                if (m_set.pasteAsFile && m_cur && !(clip & shell::kClipFiles))
+                {
+                    if ((clip & shell::kClipImage) && ImGui::MenuItem("Paste picture as PNG file")) PasteClipboardAsFile(m_cur, shell::kClipImage);
+                    if ((clip & shell::kClipText) && ImGui::MenuItem("Paste text as .txt file")) PasteClipboardAsFile(m_cur, shell::kClipText);
+                }
+            }
             ImGui::Separator();
             if (ImGui::MenuItem(IL(ICON_RENAME, "Rename").c_str(), "F2", false, paths.size() == 1)) RequestRename(paths[0]);
             if (ImGui::MenuItem(IL(ICON_DELETE, "Delete").c_str(), "Del", false, any)) RequestDelete(paths, false);
@@ -175,6 +193,19 @@ namespace gex
             if (ImGui::MenuItem("About GEX")) m_openAbout = true;
             ImGui::EndMenu();
         }
+        if (m_set.explorerMode && m_set.analyzerMode)
+        {
+            // mode switch (Ctrl+M)
+            ImGui::TextDisabled("|");
+            ImGui::PushStyleColor(ImGuiCol_Text, IsBrowse() ? Hex(0x9FD8FF) : ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+            if (ImGui::MenuItem(IL(ICON_FOLDER, "Explorer").c_str(), nullptr, IsBrowse())) SetMode(Mode_Explorer);
+            ImGui::PopStyleColor();
+            ImGui::SetItemTooltip("Clean file manager for everyday use: opens folders instantly (Ctrl+M switches)");
+            ImGui::PushStyleColor(ImGuiCol_Text, !IsBrowse() ? Hex(0xB06BFF) : ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+            if (ImGui::MenuItem(IL(ICON_PIE, "Analyzer").c_str(), nullptr, !IsBrowse())) SetMode(Mode_Analyzer);
+            ImGui::PopStyleColor();
+            ImGui::SetItemTooltip("Disk space analysis: scan, sizes, treemap, largest files (Ctrl+M switches)");
+        }
         if (m_elevated)
         {
             ImGui::SameLine(ImGui::GetWindowWidth() - 110 * m_uiScale);
@@ -203,9 +234,13 @@ namespace gex
         ImGui::SetItemTooltip("Up one level (Alt+Up / Backspace)");
         ImGui::SameLine(0, 4);
         ImGui::BeginDisabled(!haveTree);
-        if (ImGui::Button(g_haveIconFont ? ICON_REFRESH "##rescan" : "Rescan##rescan") && haveTree) QueueSubtreeScan(m_tree->FullPath(m_cur));
+        if (ImGui::Button(g_haveIconFont ? ICON_REFRESH "##rescan" : "Refresh##rescan") && haveTree)
+        {
+            if (IsBrowse()) EnterFolder(m_cur);
+            else QueueSubtreeScan(m_tree->FullPath(m_cur));
+        }
         ImGui::EndDisabled();
-        ImGui::SetItemTooltip("Rescan this folder (F5). Ctrl+F5 rescans everything.");
+        ImGui::SetItemTooltip(IsBrowse() ? "Refresh (F5)" : "Rescan this folder (F5). Ctrl+F5 rescans everything.");
         ImGui::SameLine();
 
         const float filterW = 280.0f * m_uiScale;
@@ -218,8 +253,9 @@ namespace gex
             {
                 const std::wstring p = NormalizeDirPath(ToWide(m_pathBuf));
                 m_editingPath = false;
-                Node* n = m_tree ? m_tree->Find(p) : nullptr;
-                if (n && n->IsDir()) Navigate(n);
+                Node* n = (m_tree && !IsBrowse()) ? m_tree->Find(p) : nullptr;
+                if (IsBrowse()) BrowseTo(p);
+                else if (n && n->IsDir()) Navigate(n);
                 else if (n) Reveal(n);
                 else
                 {
@@ -351,13 +387,20 @@ namespace gex
         for (size_t i = 0; i < m_drives.size(); ++i)
         {
             if (i) ImGui::SameLine();
-            if (DriveCard(m_drives[i], card, PathEquals(curRoot, m_drives[i].root), m_uiScale)) StartScan(m_drives[i].root);
+            if (DriveCard(m_drives[i], card, PathEquals(curRoot, m_drives[i].root), m_uiScale))
+            {
+                if (IsBrowse()) BrowseTo(m_drives[i].root);
+                else StartScan(m_drives[i].root);
+            }
         }
         ImGui::SameLine();
         if (ImGui::Button(IL(ICON_FOLDER_OPEN, "Folder...").c_str(), ImVec2(0, card.y))) m_deferred = Deferred::PickFolder;
         ImGui::SetItemTooltip("Analyze any folder (also network shares)");
-        ImGui::SameLine();
-        DrawRecycleBinCard(ImVec2(170.0f * m_uiScale, card.y));
+        if (m_set.recycleCard)
+        {
+            ImGui::SameLine();
+            DrawRecycleBinCard(ImVec2(170.0f * m_uiScale, card.y));
+        }
         // drop a folder onto the drive bar to analyze it
         AddDropZone(ImGui::GetWindowPos(), ImVec2(ImGui::GetWindowPos().x + ImGui::GetWindowWidth(), ImGui::GetWindowPos().y + ImGui::GetWindowHeight()), nullptr, Drop_Analyze);
         ImGui::EndChild();
@@ -504,6 +547,31 @@ namespace gex
     {
         ImGui::Separator();
         if (!m_tree) { ImGui::TextDisabled("Ready"); return; }
+        if (IsBrowse())
+        {
+            if (m_cur) ImGui::Text("%s items", FormatCount(m_cur->children.size()).c_str());
+            if (!m_sel.empty())
+            {
+                uint64_t files = 0; bool unknown = false;
+                for (Node* n : m_sel) { if (n->IsDir() && (n->flags & NF_SizeUnknown)) unknown = true; else files += n->size; }
+                ImGui::SameLine(); ImGui::TextDisabled("|"); ImGui::SameLine();
+                ImGui::TextColored(Hex(0x9FD8FF), "%s selected%s%s%s", FormatCount(m_sel.size()).c_str(), files ? "  " : "",
+                    files ? FormatSize(files).c_str() : "", unknown && files ? " + folders" : "");
+            }
+            for (auto& d : m_drives)
+                if (PathEquals(d.root, m_tree->rootPath) && d.ready)
+                {
+                    ImGui::SameLine(); ImGui::TextDisabled("|"); ImGui::SameLine();
+                    ImGui::TextDisabled("%s free of %s", FormatSize(d.free).c_str(), FormatSize(d.total).c_str());
+                }
+            if (m_subScanner.IsRunning() || !m_subQueue.empty())
+            {
+                ImGui::SameLine();
+                ImGui::TextColored(Hex(0xB06BFF), "  calculating folder sizes...");
+            }
+            if (m_watcher.IsRunning()) { ImGui::SameLine(); ImGui::TextColored(Hex(0x3DDC97), "  Monitor live"); }
+            return;
+        }
         if (m_cur)
             ImGui::Text("%s items", FormatCount(m_cur->children.size()).c_str());
         ImGui::SameLine(); ImGui::TextDisabled("|"); ImGui::SameLine();
@@ -553,9 +621,14 @@ namespace gex
         ImGui::PopStyleColor();
         ImGui::TextDisabled("%s", m_tree->FullPathUtf8(n->parent ? n->parent : n).c_str());
         ImGui::Separator();
-        ImGui::Text("Size:      %s  (%s bytes)", FormatSize(n->size).c_str(), FormatCount(n->size).c_str());
-        if (ref > 0) ImGui::Text("Share:     %.2f%%", 100.0 * (double)n->size / (double)ref);
-        if (n->IsDir()) ImGui::Text("Contains:  %s files, %s folders", FormatCount(n->fileCount).c_str(), FormatCount(n->dirCount).c_str());
+        if (n->IsDir() && (n->flags & NF_SizeUnknown))
+            ImGui::TextDisabled("Size:      not calculated (Analyze, or turn on folder sizes in Settings)");
+        else
+        {
+            ImGui::Text("Size:      %s  (%s bytes)", FormatSize(n->size).c_str(), FormatCount(n->size).c_str());
+            if (ref > 0 && !IsBrowse()) ImGui::Text("Share:     %.2f%%", 100.0 * (double)n->size / (double)ref);
+            if (n->IsDir()) ImGui::Text("Contains:  %s files, %s folders", FormatCount(n->fileCount).c_str(), FormatCount(n->dirCount).c_str());
+        }
         ImGui::Text("Type:      %s", n->IsDir() ? ((n->flags & NF_Reparse) ? "Link / junction (not followed)" : "Folder") : CategoryName(n->category));
         if (n->mtime) ImGui::Text("Modified:  %s", FormatFileTime(n->mtime).c_str());
         std::string attrs;
@@ -588,7 +661,7 @@ namespace gex
         if (ImGui::MenuItem(IL(ICON_OPEN_EXTERNAL, "Open").c_str(), "Enter")) DoOpen(P);
         if (single && !isDir && ImGui::MenuItem(IL(ICON_OPEN_WITH, "Open with...").c_str())) shell::OpenWith(P[0]);
         if (ImGui::MenuItem(IL(ICON_FOLDER_OPEN, "Show in Windows Explorer").c_str())) shell::ShowInExplorer(P);
-        if (node && node->IsDir() && ImGui::MenuItem(IL(ICON_TILES, "Open in Treemap").c_str())) { m_tmRoot = node; m_requestTab = Tab_Treemap; }
+        if (!IsBrowse() && m_set.tabTreemap && node && node->IsDir() && ImGui::MenuItem(IL(ICON_TILES, "Open in Treemap").c_str())) { m_tmRoot = node; m_requestTab = Tab_Treemap; }
         if (node && node->parent != m_cur && ImGui::MenuItem(IL(ICON_CHEVRON, "Go to location in GEX").c_str())) Reveal(node);
         if (single && isDir && ImGui::MenuItem(IL(ICON_TERMINAL, "Open terminal here").c_str())) shell::OpenTerminal(P[0]);
         ImGui::Separator();
@@ -609,7 +682,8 @@ namespace gex
         if (ImGui::MenuItem("Delete permanently", "Shift+Del")) RequestDelete(P, true);
         ImGui::PopStyleColor();
         ImGui::Separator();
-        if (node && node->IsDir() && ImGui::MenuItem(IL(ICON_REFRESH, "Rescan folder").c_str())) QueueSubtreeScan(P[0]);
+        if (node && node->IsDir() && ImGui::MenuItem(IsBrowse() ? IL(ICON_REFRESH, "Calculate folder size").c_str() : IL(ICON_REFRESH, "Rescan folder").c_str()))
+            QueueSubtreeScan(P[0]);
         if (ImGui::MenuItem(IL(ICON_INFO, "Properties").c_str(), "Alt+Enter")) { m_deferred = Deferred::Properties; m_deferredPaths = P; }
         ImGui::Separator();
         if (ImGui::MenuItem(IL(ICON_MORE, "Show more options").c_str(), "Shift+F10"))
@@ -631,7 +705,15 @@ namespace gex
         ImGui::TextColored(Hex(0x9FD8FF), "%s", dir->name.c_str());
         ImGui::Separator();
         if (ImGui::MenuItem(IL(ICON_NEW_FOLDER, "New folder").c_str(), "Ctrl+Shift+N")) DoNewFolder(dir);
-        if (ImGui::MenuItem(IL(ICON_PASTE, "Paste").c_str(), "Ctrl+V", false, shell::ClipboardHasFiles())) DoPaste(dir);
+        {
+            const uint32_t clip = shell::ClipboardContent();
+            if (ImGui::MenuItem(IL(ICON_PASTE, "Paste").c_str(), "Ctrl+V", false, (clip & shell::kClipFiles) != 0)) DoPaste(dir);
+            if (m_set.pasteAsFile && !(clip & shell::kClipFiles))
+            {
+                if ((clip & shell::kClipImage) && ImGui::MenuItem(IL(ICON_PASTE, "Paste picture as PNG file").c_str())) PasteClipboardAsFile(dir, shell::kClipImage);
+                if ((clip & shell::kClipText) && ImGui::MenuItem(IL(ICON_PASTE, "Paste text as .txt file").c_str())) PasteClipboardAsFile(dir, shell::kClipText);
+            }
+        }
         if (ImGui::MenuItem(IL(ICON_REFRESH, "Rescan this folder").c_str(), "F5")) QueueSubtreeScan(path);
         ImGui::Separator();
         if (ImGui::MenuItem(IL(ICON_FOLDER_OPEN, "Open in Windows Explorer").c_str())) shell::ExploreFolder(path);
@@ -815,9 +897,11 @@ namespace gex
                 { "Shift+Del", "Delete permanently" }, { "F2", "Rename" }, { "Ctrl+C / Ctrl+X / Ctrl+V", "Copy / cut / paste (works with Explorer)" },
                 { "Ctrl+Shift+C", "Copy full path" }, { "Ctrl+A", "Select all" }, { "Ctrl+Shift+N", "New folder" },
                 { "Alt+Enter", "Properties" }, { "Shift+F10 / Menu key", "Windows context menu" },
-                { "Shift + right click", "Windows context menu (extended)" }, { "F5", "Rescan current folder" },
+                { "Shift + right click", "Windows context menu (extended)" }, { "F5", "Refresh (Explorer) / rescan current folder (Analyzer)" },
                 { "Ctrl+F5", "Rescan everything" }, { "Ctrl+F", "Filter current folder" }, { "Ctrl+L, F4, Alt+D", "Type a path" },
-                { "Ctrl+1 ... Ctrl+5", "Switch tabs" }, { "Drag a name", "Drop the files into Explorer / other apps" },
+                { "Win+Shift+E (anywhere)", "Open GEX (change it in Settings)" }, { "Ctrl+M", "Switch Explorer / Analyzer mode" },
+                { "Ctrl+,", "Settings" }, { "Ctrl+V with a picture or text", "Paste it as a .png / .txt file" },
+                { "Ctrl+1 ... Ctrl+5", "Switch Analyzer tabs" }, { "Drag a name", "Drop the files into Explorer / other apps" },
                 { "Drag elsewhere in a list", "Box select (hold Ctrl to add to the selection)" },
             };
             if (ImGui::BeginTable("##keys", 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV))
@@ -833,5 +917,153 @@ namespace gex
             if (ImGui::Button("Close", ImVec2(120 * m_uiScale, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
             ImGui::EndPopup();
         }
+    }
+}
+
+namespace gex
+{
+    // ===================================================================== Settings window
+    void App::DrawSettings()
+    {
+        if (!m_showSettings) return;
+        const float s = m_uiScale;
+        ImGui::SetNextWindowSize(ImVec2(660 * s, 560 * s), ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_FirstUseEver, ImVec2(0.5f, 0.5f));
+        if (!ImGui::Begin("Settings###gexsettings", &m_showSettings, ImGuiWindowFlags_NoCollapse))
+        {
+            ImGui::End();
+            return;
+        }
+        bool dirty = false, system = false;
+        auto check = [&](const char* label, bool* v, const char* tip = nullptr) -> bool
+        {
+            const bool changed = ImGui::Checkbox(label, v);
+            if (tip) ImGui::SetItemTooltip("%s", tip);
+            dirty |= changed;
+            return changed;
+        };
+        ImGui::TextDisabled("Turned-off features are not loaded at all: they use no memory and no CPU.");
+        if (ImGui::BeginTabBar("##settabs"))
+        {
+            if (ImGui::BeginTabItem("General"))
+            {
+                static const char* kStart[] = { "Explorer mode", "Analyzer mode", "The mode I used last" };
+                ImGui::SetNextItemWidth(220 * s);
+                if (ImGui::Combo("Start in", &m_set.startMode, kStart, IM_ARRAYSIZE(kStart))) dirty = true;
+                check("Show hidden files", &m_set.showHidden);
+                check("Show system files", &m_set.showSystem);
+                check("Right click opens the Windows menu", &m_set.nativeMenuByDefault, "Otherwise GEX's own menu, with \"Show more options\" for the Windows one");
+                ImGui::SeparatorText("System tray and shortcut");
+                system |= check("Icon in the system tray", &m_set.trayIcon, "GEX keeps running in the tray and opens instantly");
+                ImGui::BeginDisabled(!m_set.trayIcon);
+                system |= check("Closing the window keeps GEX in the tray", &m_set.closeToTray);
+                bool startup = m_startWithWindows;
+                if (ImGui::Checkbox("Start with Windows (in the tray)", &startup))
+                {
+                    sys::SetStartWithWindows(startup);
+                    m_startWithWindows = sys::StartsWithWindows();
+                }
+                ImGui::EndDisabled();
+
+                // global shortcut
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextUnformatted("Open GEX from anywhere with:");
+                auto mod = [&](const char* label, uint32_t bit)
+                {
+                    bool on = (m_set.hotkeyMods & bit) != 0;
+                    ImGui::SameLine();
+                    if (ImGui::Checkbox(label, &on)) { m_set.hotkeyMods = on ? (m_set.hotkeyMods | bit) : (m_set.hotkeyMods & ~bit); system = dirty = true; }
+                };
+                mod("Win", sys::kModWin); mod("Ctrl", sys::kModCtrl); mod("Alt", sys::kModAlt); mod("Shift", sys::kModShift);
+                ImGui::SameLine();
+                static std::vector<std::pair<uint32_t, std::string>> keys;
+                if (keys.empty())
+                {
+                    keys.push_back({ 0u, "(none)" });
+                    for (uint32_t c = 'A'; c <= 'Z'; ++c) keys.push_back({ c, std::string(1, (char)c) });
+                    for (uint32_t c = '0'; c <= '9'; ++c) keys.push_back({ c, std::string(1, (char)c) });
+                    for (uint32_t f = 1; f <= 12; ++f) keys.push_back({ 0x6F + f, "F" + std::to_string(f) });   // VK_F1 = 0x70
+                }
+                std::string curKey = "(none)";
+                for (auto& k : keys) if (k.first == m_set.hotkeyVk) curKey = k.second;
+                ImGui::SetNextItemWidth(90 * s);
+                if (ImGui::BeginCombo("##hotkey", curKey.c_str()))
+                {
+                    for (auto& k : keys)
+                        if (ImGui::Selectable(k.second.c_str(), k.first == m_set.hotkeyVk)) { m_set.hotkeyVk = k.first; system = dirty = true; }
+                    ImGui::EndCombo();
+                }
+                const std::string name = sys::HotkeyName(m_set.hotkeyMods, m_set.hotkeyVk);
+                if (m_set.hotkeyVk == 0) ImGui::TextDisabled("No global shortcut.");
+                else if (m_hotkeyOk) ImGui::TextColored(Hex(0x3DDC97), "%s opens GEX from anywhere.", name.c_str());
+                else ImGui::TextColored(Hex(0xFF8A8A), "%s is already used by Windows or another program - pick another key.", name.c_str());
+                if (m_set.hotkeyVk && m_set.hotkeyMods == 0) ImGui::TextColored(Hex(0xFFC857), "Tip: add Win, Ctrl or Alt, or the key stops working while typing elsewhere.");
+                ImGui::EndTabItem();
+            }
+            if (ImGui::BeginTabItem("Explorer mode"))
+            {
+                ImGui::BeginDisabled(!m_set.analyzerMode);
+                if (check("Explorer mode", &m_set.explorerMode, "Clean file manager for everyday use: folders open instantly, no scan") && !m_set.explorerMode)
+                    SetMode(Mode_Analyzer);
+                ImGui::EndDisabled();
+                ImGui::BeginDisabled(!m_set.explorerMode);
+                static const char* kFolder[] = { "The folder I had open last", "My home folder" };
+                ImGui::SetNextItemWidth(260 * s);
+                if (ImGui::Combo("Open at", &m_set.startFolder, kFolder, IM_ARRAYSIZE(kFolder))) dirty = true;
+                check("Quick access, drives and folder tree on the left", &m_set.explorerTree);
+                check("Drive cards above the list", &m_set.explorerDriveBar);
+                if (check("Update the open folder live", &m_set.liveFolder, "Files appear, change and disappear as other programs work") && m_tree && m_cur && IsBrowse())
+                    EnterFolder(m_cur);
+                if (check("Calculate folder sizes in the background", &m_set.folderSizes,
+                          "Scans each sub folder of the open folder in the background. Can keep a hard drive busy in big folders.") && m_tree && m_cur && IsBrowse())
+                    EnterFolder(m_cur);
+                ImGui::EndDisabled();
+                ImGui::EndTabItem();
+            }
+            if (ImGui::BeginTabItem("Analyzer"))
+            {
+                ImGui::BeginDisabled(!m_set.explorerMode);
+                if (check("Analyzer mode", &m_set.analyzerMode, "Disk space analysis: scan, sizes, treemap, largest files") && !m_set.analyzerMode)
+                    SetMode(Mode_Explorer);
+                ImGui::EndDisabled();
+                ImGui::BeginDisabled(!m_set.analyzerMode);
+                ImGui::SeparatorText("Tabs");
+                check("Treemap", &m_set.tabTreemap);
+                ImGui::BeginDisabled(!m_set.tabTreemap);
+                check("Treemap below the file list", &m_set.treemapInExplorer);
+                ImGui::EndDisabled();
+                check("Largest files and folders", &m_set.tabLargest);
+                check("File types", &m_set.tabTypes);
+                if (check("Recent changes (live monitor)", &m_set.tabRecent) && !m_set.tabRecent) m_watcher.Stop();
+                ImGui::SeparatorText("Scanning");
+                check("Fast NTFS scan (read the MFT, needs administrator)", &m_set.fastNtfs, "Like WizTree: a whole drive in seconds. Hard-linked files are counted once.");
+                ImGui::SetNextItemWidth(160 * s);
+                if (ImGui::SliderInt("Scan threads", &m_set.threads, 0, 32, m_set.threads == 0 ? "Auto" : "%d")) dirty = true;
+                ImGui::EndDisabled();
+                ImGui::SeparatorText("Drive bar");
+                check("Recycle Bin card (size and one-click emptying)", &m_set.recycleCard);
+                ImGui::EndTabItem();
+            }
+            if (ImGui::BeginTabItem("Clipboard"))
+            {
+                check("Paste copied pictures as .png and copied text as .txt files", &m_set.pasteAsFile,
+                      "Ctrl+V in a folder when the clipboard holds a picture or text instead of files");
+                ImGui::BeginDisabled(!m_set.pasteAsFile);
+                check("Type a name right after pasting", &m_set.renameAfterPaste);
+                ImGui::EndDisabled();
+                ImGui::TextDisabled("Pictures are saved losslessly. PNG data from the copying app is kept as it is;\n"
+                                    "other pictures are compressed with adaptive filtering (24-bit when there is no transparency).");
+                ImGui::EndTabItem();
+            }
+            ImGui::EndTabBar();
+        }
+        if (system) ApplySystemSettings();
+        if (dirty || system)
+        {
+            m_tmMain.Invalidate(); m_tmExplorer.Invalidate();
+            m_explorerList.key = ~0ull; m_topList.key = ~0ull;
+            SaveSettings();
+        }
+        ImGui::End();
     }
 }

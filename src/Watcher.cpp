@@ -38,10 +38,11 @@ namespace gex
         return m_error;
     }
 
-    bool Watcher::Start(const std::wstring& rootPath)
+    bool Watcher::Start(const std::wstring& rootPath, bool recursive)
     {
         Stop();
         m_root = NormalizeDirPath(rootPath);
+        m_recursive = recursive;
         SetError("");
         HANDLE h = ::CreateFileW(m_root.c_str(), FILE_LIST_DIRECTORY,
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
@@ -116,7 +117,7 @@ namespace gex
         for (;;)
         {
             ::ResetEvent(ov.hEvent);
-            if (!::ReadDirectoryChangesW(dir, buffer.data(), (DWORD)(buffer.size() * sizeof(DWORD)), TRUE, filter, nullptr, &ov, nullptr))
+            if (!::ReadDirectoryChangesW(dir, buffer.data(), (DWORD)(buffer.size() * sizeof(DWORD)), m_recursive ? TRUE : FALSE, filter, nullptr, &ov, nullptr))
             {
                 SetError("ReadDirectoryChangesW failed (error " + std::to_string(::GetLastError()) + ")");
                 break;
@@ -154,12 +155,15 @@ namespace gex
                 p += fni->NextEntryOffset;
             }
             m_total += batch.size();
-            std::lock_guard<std::mutex> lk(m_mutex);
-            for (auto& e : batch)
             {
-                if (m_queue.size() >= kMaxQueue) { m_queue.pop_front(); ++m_dropped; }
-                m_queue.push_back(std::move(e));
+                std::lock_guard<std::mutex> lk(m_mutex);
+                for (auto& e : batch)
+                {
+                    if (m_queue.size() >= kMaxQueue) { m_queue.pop_front(); ++m_dropped; }
+                    m_queue.push_back(std::move(e));
+                }
             }
+            if (m_notify) m_notify();
         }
         ::CloseHandle(ov.hEvent);
         m_running = false;

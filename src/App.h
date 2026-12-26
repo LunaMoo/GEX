@@ -6,6 +6,7 @@
 #include "ShellOps.h"
 #include "Treemap.h"
 #include "Watcher.h"
+#include "SystemIntegration.h"
 #include "imgui.h"
 #include <deque>
 #include <functional>
@@ -36,6 +37,26 @@ namespace gex
         int   treeStyle = 0;              // folder tree: 0 classic lines with [+]/[-], 1 arrows
         bool  treeSizesFirst = false;     // folder tree: size columns on the left instead of pinned on the right
         std::wstring lastPath;
+        // modes and optional features (anything turned off costs no memory or CPU)
+        int   mode = 0;                   // last used: 0 Explorer, 1 Analyzer
+        int   startMode = 2;              // 0 Explorer, 1 Analyzer, 2 last used
+        bool  explorerMode = true;
+        bool  analyzerMode = true;
+        int   startFolder = 0;            // Explorer mode: 0 last folder, 1 home folder
+        std::wstring browsePath;          // last Explorer mode folder
+        bool  liveFolder = true;          // Explorer mode: update the open folder live
+        bool  folderSizes = false;        // Explorer mode: calculate folder sizes in the background
+        bool  explorerTree = true;        // Explorer mode: folder tree + quick access on the left
+        bool  explorerDriveBar = false;   // Explorer mode: drive cards above the list
+        bool  tabTreemap = true, tabLargest = true, tabTypes = true, tabRecent = true;
+        bool  recycleCard = true;
+        bool  pasteAsFile = true;         // paste copied pictures as .png and text as .txt
+        bool  renameAfterPaste = true;
+        // desktop integration
+        bool  trayIcon = true;
+        bool  closeToTray = true;
+        uint32_t hotkeyMods = 0x8 | 0x4;  // Win+Shift
+        uint32_t hotkeyVk = 'E';
         std::string  liveExclude = "";    // ';' separated substrings
     };
 
@@ -65,7 +86,8 @@ namespace gex
         float    measuredY = 0.0f;
     };
 
-    enum ListMode { List_Explorer, List_Flat, List_FlatRecent };
+    enum ListMode { List_Explorer, List_Flat, List_FlatRecent, List_Browse };   // Browse = Explorer mode file list
+    inline bool IsFolderList(ListMode m) { return m == List_Explorer || m == List_Browse; }
 
     struct RecentEntry
     {
@@ -102,6 +124,11 @@ namespace gex
         bool NeedsSlowRefresh() const;// live monitor running -> refresh a few times per second
         bool WantsQuit() const { return m_quit; }
         void SetUiScale(float s) { m_uiScale = s; }
+        bool StartHidden() const { return m_startHidden; }
+        void OpenSettings() { m_showSettings = true; }
+        void RequestQuit() { m_quit = true; }
+        void OpenPath(const std::wstring& path);     // from the command line or a second GEX.exe
+        void SetStartArgs(bool tray, bool analyze) { m_startHidden = tray; m_startAnalyze = analyze; }
 
         // shell::DropHandler: files dragged onto the GEX window
         uint32_t OnDragOver(const std::vector<std::wstring>& paths, int x, int y, uint32_t keys, uint32_t allowed) override;
@@ -118,6 +145,21 @@ namespace gex
         void ValidatePaths(const std::vector<std::wstring>& paths);
         void ScheduleRefresh(const std::wstring& dir, double delay);
         void PollScheduledRefresh();
+
+        // ---- modes (Explorer = instant browsing, Analyzer = scan + size views)
+        enum { Mode_Explorer = 0, Mode_Analyzer = 1 };
+        bool IsBrowse() const { return m_mode == Mode_Explorer; }
+        void SetMode(int mode);
+        bool BrowseTo(const std::wstring& path, bool addHistory = true);
+        std::wstring DefaultBrowsePath() const;
+        void EnterFolder(Node* dir);                 // Explorer mode: list, watch, size the open folder
+        void PollFolderWatcher();
+        void ResetViews();                           // forget every pointer into the current tree
+        void DrawBrowseView();
+        void DrawQuickAccess();
+        void DrawSettings();
+        void ApplySystemSettings();
+        bool PasteClipboardAsFile(Node* dir, uint32_t kind);
 
         // ---- navigation / selection
         void Navigate(Node* dir, bool addHistory = true);
@@ -218,7 +260,17 @@ namespace gex
         std::string  m_iniPath;
 
         Scanner                   m_scanner;
-        std::unique_ptr<FileTree> m_tree;
+        std::unique_ptr<FileTree> m_tree;            // tree of the active mode
+        std::unique_ptr<FileTree> m_stash;           // tree of the other mode, kept while switching
+        int                       m_mode = Mode_Explorer;
+        Watcher                   m_folderWatcher;   // Explorer mode: the open folder
+        bool                      m_startHidden = false;
+        bool                      m_startAnalyze = false;
+        bool                      m_showSettings = false;
+        bool                      m_hotkeyOk = true;
+        double                    m_hotkeyRetryAt = 0.0;
+        int                       m_hotkeyRetries = 0;
+        bool                      m_startWithWindows = false;
         std::vector<shell::DriveInfo> m_drives;
         double                    m_drivesRefreshed = -100.0;
 
@@ -229,7 +281,7 @@ namespace gex
         std::vector<Scheduled>    m_scheduled;
 
         Node*              m_cur = nullptr;      // current explorer folder
-        std::vector<Node*> m_back, m_fwd;
+        std::vector<std::wstring> m_back, m_fwd;   // history as paths (survives rescans and drive switches)
         std::vector<Node*> m_sel;
         std::unordered_set<const Node*> m_selSet;
         bool               m_syncTreeToCur = false;

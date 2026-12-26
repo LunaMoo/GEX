@@ -19,6 +19,7 @@
 #include "IconCache.h"
 #include "Icons.h"
 #include "ShellOps.h"
+#include "SystemIntegration.h"
 #include "Util.h"
 
 static ID3D11Device*            g_device = nullptr;
@@ -80,6 +81,8 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
     // Owner-drawn submenus of the native Explorer context menu ("Send to", "Open with"...)
     intptr_t menuResult = 0;
     if (gex::shell::HandleMenuMessage(msg, (uintptr_t)wParam, (intptr_t)lParam, &menuResult)) return (LRESULT)menuResult;
+    // tray icon, global hotkey, close-to-tray, second instance
+    if (gex::sys::HandleMessage(msg, (uintptr_t)wParam, (intptr_t)lParam, &menuResult)) { g_lastInput = ::GetTickCount64(); return (LRESULT)menuResult; }
 
     if ((msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST) || (msg >= WM_KEYFIRST && msg <= WM_KEYLAST) || msg == WM_SIZE || msg == WM_ACTIVATE)
         g_lastInput = ::GetTickCount64();
@@ -163,13 +166,27 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int)
 {
     ::OleInitialize(nullptr); // COM (apartment threaded) + OLE drag & drop + clipboard
 
-    // Optional command line: GEX.exe "D:\Some\Folder"
+    // Command line: GEX.exe [--tray] [--analyze] ["D:\Some\Folder"]
     std::wstring startPath;
+    bool startInTray = false, analyze = false, restarted = false;
     {
         int argc = 0;
         LPWSTR* argv = ::CommandLineToArgvW(::GetCommandLineW(), &argc);
-        if (argv && argc > 1) startPath = argv[1];
+        for (int i = 1; argv && i < argc; ++i)
+        {
+            const std::wstring a = argv[i];
+            if (a == L"--tray") startInTray = true;
+            else if (a == L"--analyze") analyze = true;
+            else if (a == L"--restarted") restarted = true;   // "Restart as administrator": the old GEX is closing
+            else startPath = a;
+        }
         if (argv) ::LocalFree(argv);
+    }
+    // Only one GEX: a second start (shortcut, Win+Shift+E, "Open with") goes to the running one.
+    if (gex::sys::ForwardToRunningInstance(startPath, !restarted))
+    {
+        ::OleUninitialize();
+        return 0;
     }
 
     ImGui_ImplWin32_EnableDpiAwareness();
@@ -196,9 +213,6 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int)
         ::MessageBoxW(nullptr, L"Direct3D 11 could not be initialized.", L"GEX", MB_ICONERROR);
         return 1;
     }
-    ::ShowWindow(hwnd, SW_SHOWMAXIMIZED);
-    ::UpdateWindow(hwnd);
-
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
@@ -209,13 +223,25 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int)
     gex::icons::Init(g_device);
 
     gex::App app;
-    app.Init(hwnd, startPath);               // sets colors/metrics
+    gex::sys::Events events;
+    events.onActivate = []() { gex::sys::ShowMainWindow(); g_lastInput = ::GetTickCount64(); };
+    events.onSettings = [&app]() { gex::sys::ShowMainWindow(); app.OpenSettings(); g_lastInput = ::GetTickCount64(); };
+    events.onExit = [&app]() { app.RequestQuit(); };
+    events.onOpenPath = [&app](const std::wstring& p) { app.OpenPath(p); };
+    gex::sys::Init(hwnd, events);
+    app.SetStartArgs(startInTray, analyze);
+    app.Init(hwnd, startPath);               // sets colors/metrics, tray icon and hotkey
     ImGuiStyle& style = ImGui::GetStyle();
     style.FontSizeBase = 16.0f;
     style.ScaleAllSizes(scale);
     style.FontScaleDpi = scale;
     app.SetUiScale(scale);
     LoadFonts();
+    if (!(startInTray && gex::sys::TrayVisible()))   // "--tray" (start with Windows): stay in the tray
+    {
+        ::ShowWindow(hwnd, SW_SHOWMAXIMIZED);
+        ::UpdateWindow(hwnd);
+    }
 
     bool done = false;
     while (!done)
@@ -236,6 +262,14 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int)
             if (msg.message == WM_QUIT) done = true;
         }
         if (done) break;
+        if (app.WantsQuit()) { gex::sys::Shutdown(); ::DestroyWindow(hwnd); continue; }
+
+        // In the tray or minimized: draw nothing, just wait for messages (hotkey, tray click...)
+        if (!gex::sys::MainWindowVisible())
+        {
+            ::MsgWaitForMultipleObjects(0, nullptr, FALSE, 1000, QS_ALLINPUT);
+            continue;
+        }
 
         if (g_occluded && g_swapChain->Present(0, DXGI_PRESENT_TEST) == DXGI_STATUS_OCCLUDED)
         {
@@ -266,10 +300,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int)
         g_occluded = (hr == DXGI_STATUS_OCCLUDED);
 
         app.PostFrame(); // native menus / drag & drop / dialogs run here (they have their own message loops)
-        if (app.WantsQuit()) ::DestroyWindow(hwnd);
+        if (app.WantsQuit()) { gex::sys::Shutdown(); ::DestroyWindow(hwnd); }
     }
 
     app.Shutdown();
+    gex::sys::Shutdown();
     gex::icons::Shutdown();
     ImGui_ImplDX11_Shutdown();
     ImGui_ImplWin32_Shutdown();

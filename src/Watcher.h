@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -37,8 +38,9 @@ namespace gex
     {
     public:
         ~Watcher();
-        bool Start(const std::wstring& rootPath);
+        bool Start(const std::wstring& rootPath, bool recursive = true);
         void Stop();
+        void SetNotify(std::function<void()> f) { m_notify = std::move(f); }   // called from the watcher thread after new events
         bool IsRunning() const { return m_running.load(); }
         const std::wstring& Root() const { return m_root; }
 
@@ -55,6 +57,8 @@ namespace gex
         void SetError(const std::string& e);
 
         std::wstring        m_root;
+        std::function<void()> m_notify;
+        bool                m_recursive = true;
         std::thread         m_thread;
         void*               m_stopEvent = nullptr;  // HANDLE
         void*               m_dirHandle = nullptr;  // HANDLE

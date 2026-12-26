@@ -4,6 +4,7 @@
 #include "IconCache.h"
 #include "Icons.h"
 #include "Util.h"
+#include <ctime>
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -30,12 +31,49 @@ namespace gex
         m_tmMain.cushion = m_tmExplorer.cushion = m_set.treemapCushion;
         snprintf(m_liveExcludeBuf, sizeof(m_liveExcludeBuf), "%s", m_set.liveExclude.c_str());
         shell::RegisterDropTarget(this);
-        if (!startPath.empty()) StartScan(startPath);
+        m_folderWatcher.SetNotify([]() { shell::WakeUiThread(); });   // redraw as soon as the open folder changes
+        ApplySystemSettings();
+
+        // starting mode
+        if (!m_set.explorerMode) m_set.analyzerMode = true;
+        int mode = m_set.startMode == 2 ? m_set.mode : m_set.startMode;
+        if (mode == Mode_Explorer && !m_set.explorerMode) mode = Mode_Analyzer;
+        if (mode == Mode_Analyzer && !m_set.analyzerMode) mode = Mode_Explorer;
+        m_mode = mode;
+        m_set.mode = mode;
+        if (!startPath.empty())
+        {
+            if (m_startAnalyze || !m_set.explorerMode) StartScan(startPath);
+            else OpenPath(startPath);
+        }
+        else if (IsBrowse()) BrowseTo(DefaultBrowsePath(), false);
+    }
+
+    void App::OpenPath(const std::wstring& path)
+    {
+        if (m_set.explorerMode)
+        {
+            SetMode(Mode_Explorer);
+            BrowseTo(path);
+        }
+        else StartScan(path);
+    }
+
+    void App::ApplySystemSettings()
+    {
+        sys::SetTrayIcon(m_set.trayIcon);
+        sys::SetCloseToTray(m_set.closeToTray);
+        m_hotkeyOk = sys::SetHotkey(m_set.hotkeyMods, m_set.hotkeyVk);
+        m_hotkeyRetries = 0;
+        m_hotkeyRetryAt = 0.0;
+        m_startWithWindows = sys::StartsWithWindows();
     }
 
     void App::Shutdown()
     {
         shell::RevokeDropTarget();
+        if (IsBrowse() && m_tree && m_cur) m_set.browsePath = m_tree->FullPath(m_cur);
+        m_folderWatcher.Stop();
         m_set.liveExclude = m_liveExcludeBuf;
         SaveSettings();
         m_watcher.Stop();
@@ -84,6 +122,27 @@ namespace gex
             else if (key == "lastPath") m_set.lastPath = ToWide(val);
             else if (key == "liveExclude") m_set.liveExclude = val;
             else if (key == "fastNtfs") b(m_set.fastNtfs);
+            else if (key == "mode") m_set.mode = atoi(val.c_str()) == 1 ? 1 : 0;
+            else if (key == "startMode") m_set.startMode = std::clamp(atoi(val.c_str()), 0, 2);
+            else if (key == "explorerMode") b(m_set.explorerMode);
+            else if (key == "analyzerMode") b(m_set.analyzerMode);
+            else if (key == "startFolder") m_set.startFolder = atoi(val.c_str()) == 1 ? 1 : 0;
+            else if (key == "browsePath") m_set.browsePath = ToWide(val);
+            else if (key == "liveFolder") b(m_set.liveFolder);
+            else if (key == "folderSizes") b(m_set.folderSizes);
+            else if (key == "explorerTree") b(m_set.explorerTree);
+            else if (key == "explorerDriveBar") b(m_set.explorerDriveBar);
+            else if (key == "tabTreemap") b(m_set.tabTreemap);
+            else if (key == "tabLargest") b(m_set.tabLargest);
+            else if (key == "tabTypes") b(m_set.tabTypes);
+            else if (key == "tabRecent") b(m_set.tabRecent);
+            else if (key == "recycleCard") b(m_set.recycleCard);
+            else if (key == "pasteAsFile") b(m_set.pasteAsFile);
+            else if (key == "renameAfterPaste") b(m_set.renameAfterPaste);
+            else if (key == "trayIcon") b(m_set.trayIcon);
+            else if (key == "closeToTray") b(m_set.closeToTray);
+            else if (key == "hotkeyMods") m_set.hotkeyMods = (uint32_t)strtoul(val.c_str(), nullptr, 10) & 0xF;
+            else if (key == "hotkeyVk") m_set.hotkeyVk = (uint32_t)strtoul(val.c_str(), nullptr, 10) & 0xFF;
             else if (key == "treeStyle") m_set.treeStyle = atoi(val.c_str()) == 1 ? 1 : 0;
             else if (key == "treeSizesLeft") b(m_set.treeSizesFirst);
             else if (key.rfind("cat", 0) == 0 || key == "folderColor")
@@ -110,6 +169,14 @@ namespace gex
             m_set.treemapLabels, m_set.treemapCushion, m_set.liveUpdateTree, m_set.liveFilesOnly, m_set.recentWindow);
         fprintf(f, "lastPath=%s\nliveExclude=%s\n", ToUtf8(m_set.lastPath).c_str(), m_set.liveExclude.c_str());
         fprintf(f, "treeStyle=%d\ntreeSizesLeft=%d\nfastNtfs=%d\n", m_set.treeStyle, m_set.treeSizesFirst, m_set.fastNtfs);
+        fprintf(f, "mode=%d\nstartMode=%d\nexplorerMode=%d\nanalyzerMode=%d\nstartFolder=%d\nbrowsePath=%s\n", m_set.mode, m_set.startMode,
+            m_set.explorerMode, m_set.analyzerMode, m_set.startFolder, ToUtf8(m_set.browsePath).c_str());
+        fprintf(f, "liveFolder=%d\nfolderSizes=%d\nexplorerTree=%d\nexplorerDriveBar=%d\n", m_set.liveFolder, m_set.folderSizes,
+            m_set.explorerTree, m_set.explorerDriveBar);
+        fprintf(f, "tabTreemap=%d\ntabLargest=%d\ntabTypes=%d\ntabRecent=%d\nrecycleCard=%d\npasteAsFile=%d\nrenameAfterPaste=%d\n",
+            m_set.tabTreemap, m_set.tabLargest, m_set.tabTypes, m_set.tabRecent, m_set.recycleCard, m_set.pasteAsFile, m_set.renameAfterPaste);
+        fprintf(f, "trayIcon=%d\ncloseToTray=%d\nhotkeyMods=%u\nhotkeyVk=%u\n", m_set.trayIcon, m_set.closeToTray,
+            (unsigned)m_set.hotkeyMods, (unsigned)m_set.hotkeyVk);
         for (int i = 0; i < Cat_COUNT; ++i)
         {
             const float* c = GetCategoryInfo(i).color;
@@ -124,6 +191,8 @@ namespace gex
     void App::StartScan(const std::wstring& pathIn)
     {
         const std::wstring path = NormalizeDirPath(pathIn);
+        if (!m_set.analyzerMode) { m_set.analyzerMode = true; SaveSettings(); }   // scanning needs the Analyzer
+        SetMode(Mode_Analyzer);
         m_scanner.Cancel();
         m_scanner.Wait();
         m_scanner.TakeResult();
@@ -141,6 +210,7 @@ namespace gex
         if (!m_scanner.HasResult()) return;
         std::unique_ptr<FileTree> tree = m_scanner.TakeResult();
         if (!tree) return;
+        if (m_mode != Mode_Analyzer) { m_stash = std::move(tree); return; }   // shown when switching to the Analyzer
         // Remember where the user was, to restore it in the new tree
         std::wstring curPath = (m_tree && m_cur) ? m_tree->FullPath(m_cur) : std::wstring();
         m_tree = std::move(tree);
@@ -149,12 +219,8 @@ namespace gex
         m_cur = m_tree->root;
         if (!curPath.empty())
             if (Node* n = m_tree->Find(curPath)) if (n->IsDir()) m_cur = n;
+        ResetViews();
         m_tmRoot = m_cur;
-        m_tmHover = nullptr; m_reveal = nullptr; m_ctxBgDir = nullptr;
-        m_treeOpen.clear();
-        m_tmMain.Invalidate(); m_tmExplorer.Invalidate();
-        m_explorerList = ListState(); m_topList = ListState(); m_typeFilesList = ListState(); m_recentScanList = ListState();
-        m_typeStatsKey = ~0ull;
         m_syncTreeToCur = true;
         m_subQueue.clear();
         m_drivesRefreshed = -100.0;
@@ -194,6 +260,7 @@ namespace gex
         if (!shell::ListDirectory(dirPath, entries))
         {
             if (!shell::Exists(dirPath)) m_tree->RemoveNode(dir);
+            else { dir->flags |= NF_Error; dir->flags &= (uint8_t)~NF_Shallow; }   // access denied
             return;
         }
         std::unordered_map<std::string, Node*> existing;
@@ -219,14 +286,16 @@ namespace gex
             if (e.st.isDir)
             {
                 Node* n = m_tree->AddDir(dir, name, e.st.mtime, e.st.attrs);
-                if (n && !(e.st.attrs & 0x400 /*FILE_ATTRIBUTE_REPARSE_POINT*/)) QueueSubtreeScan(JoinPath(dirPath, e.name));
-                else if (n) n->flags |= NF_Reparse;
+                if (!n) continue;
+                if (e.st.attrs & 0x400 /*FILE_ATTRIBUTE_REPARSE_POINT*/) n->flags |= NF_Reparse;
+                else if (IsBrowse()) n->flags |= NF_Shallow | NF_SizeUnknown;   // listed when opened
+                else QueueSubtreeScan(JoinPath(dirPath, e.name));
             }
             else
                 m_tree->AddFile(dir, name, e.st.size, e.st.mtime, e.st.attrs);
         }
         for (auto& kv : existing) m_tree->RemoveNode(kv.second);  // vanished
-        dir->flags &= (uint8_t)~NF_Error;
+        dir->flags &= (uint8_t)~(NF_Error | NF_Shallow);
         PruneSelection();
     }
 
@@ -289,24 +358,31 @@ namespace gex
     void App::Navigate(Node* dir, bool addHistory)
     {
         if (!dir || !dir->IsDir() || dir->IsRemoved() || dir == m_cur) return;
-        if (addHistory && m_cur) { m_back.push_back(m_cur); m_fwd.clear(); }
+        if (addHistory && m_cur && m_tree) { m_back.push_back(m_tree->FullPath(m_cur)); m_fwd.clear(); }
         m_cur = dir;
         m_explorerList.focus = -1; m_explorerList.anchor = -1;
         m_filter[0] = 0;
         m_syncTreeToCur = true;
         m_tmRoot = dir;
         m_editingPath = false;
+        if (IsBrowse()) EnterFolder(dir);
     }
 
+    // History holds paths: going back works even after rescans, drive switches and deletions.
     void App::GoBack()
     {
         while (!m_back.empty())
         {
-            Node* n = m_back.back(); m_back.pop_back();
-            if (n->IsRemoved()) continue;
-            if (m_cur) m_fwd.push_back(m_cur);
-            Navigate(n, false);
-            return;
+            const std::wstring p = m_back.back(); m_back.pop_back();
+            const std::wstring cur = (m_tree && m_cur) ? m_tree->FullPath(m_cur) : std::wstring();
+            if (IsBrowse())
+            {
+                if (BrowseTo(p, false)) { if (!cur.empty()) m_fwd.push_back(cur); return; }
+            }
+            else if (Node* n = m_tree ? m_tree->Find(p) : nullptr)
+            {
+                if (n->IsDir()) { if (!cur.empty()) m_fwd.push_back(cur); Navigate(n, false); return; }
+            }
         }
     }
 
@@ -314,11 +390,16 @@ namespace gex
     {
         while (!m_fwd.empty())
         {
-            Node* n = m_fwd.back(); m_fwd.pop_back();
-            if (n->IsRemoved()) continue;
-            if (m_cur) m_back.push_back(m_cur);
-            Navigate(n, false);
-            return;
+            const std::wstring p = m_fwd.back(); m_fwd.pop_back();
+            const std::wstring cur = (m_tree && m_cur) ? m_tree->FullPath(m_cur) : std::wstring();
+            if (IsBrowse())
+            {
+                if (BrowseTo(p, false)) { if (!cur.empty()) m_back.push_back(cur); return; }
+            }
+            else if (Node* n = m_tree ? m_tree->Find(p) : nullptr)
+            {
+                if (n->IsDir()) { if (!cur.empty()) m_back.push_back(cur); Navigate(n, false); return; }
+            }
         }
     }
 
@@ -470,6 +551,15 @@ namespace gex
     void App::DoPaste(Node* destDir)
     {
         if (!m_tree || !destDir || !destDir->IsDir()) return;
+        const uint32_t clip = shell::ClipboardContent();
+        if (!(clip & shell::kClipFiles))
+        {
+            // Explorer can't do this: a copied picture becomes a .png, copied text a .txt
+            if (!m_set.pasteAsFile) return;
+            if (clip & shell::kClipText) PasteClipboardAsFile(destDir, shell::kClipText);      // Office etc. also put a picture of the text
+            else if (clip & shell::kClipImage) PasteClipboardAsFile(destDir, shell::kClipImage);
+            return;
+        }
         std::vector<std::wstring> files;
         bool cut = false;
         if (!shell::GetClipboardFiles(files, cut)) return;
@@ -635,7 +725,9 @@ namespace gex
         if (ev.isDir)
         {
             Node* d = m_tree->AddDir(parent, name, ev.mtime, ev.attrs);
-            if (d && !(ev.attrs & 0x400)) QueueSubtreeScan(ev.path); // moved-in folders arrive as one event
+            if (d && (ev.attrs & 0x400)) d->flags |= NF_Reparse;
+            else if (d && IsBrowse()) d->flags |= NF_Shallow | NF_SizeUnknown;
+            else if (d) QueueSubtreeScan(ev.path); // moved-in folders arrive as one event
         }
         else
             m_tree->AddFile(parent, name, ev.size, ev.mtime, ev.attrs);
@@ -715,8 +807,16 @@ namespace gex
         PollSubScans();
         PollScheduledRefresh();
         PollWatcher();
-        PollRecycleBin();
+        PollFolderWatcher();
+        if (m_set.recycleCard) PollRecycleBin();
         PruneSelection();
+        // the hotkey may still belong to a GEX that is closing (e.g. "Restart as administrator"): retry a few times
+        if (!m_hotkeyOk && m_set.hotkeyVk && m_hotkeyRetries < 6 && ImGui::GetTime() > m_hotkeyRetryAt)
+        {
+            m_hotkeyOk = sys::SetHotkey(m_set.hotkeyMods, m_set.hotkeyVk);
+            ++m_hotkeyRetries;
+            m_hotkeyRetryAt = ImGui::GetTime() + 2.0;
+        }
         if (ImGui::GetTime() - m_drivesRefreshed > 10.0)
         {
             m_drives = shell::ListDrives();
@@ -737,11 +837,25 @@ namespace gex
 
         DrawMenuBar();
         DrawToolbar();
-        DrawDriveStrip();
-        if (m_scanner.IsRunning()) DrawScanProgress();
+        if (!IsBrowse() || m_set.explorerDriveBar) DrawDriveStrip();
+        if (!IsBrowse() && m_scanner.IsRunning()) DrawScanProgress();
 
         const float statusH = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.y;
-        if (!m_tree)
+        if (IsBrowse())
+        {
+            if (m_set.explorerTree)
+            {
+                ImGui::BeginChild("##left", ImVec2(m_set.leftPaneWidth * m_uiScale, -statusH), ImGuiChildFlags_ResizeX | ImGuiChildFlags_Borders);
+                DrawQuickAccess();
+                DrawFolderTree();
+                ImGui::EndChild();
+                ImGui::SameLine();
+            }
+            ImGui::BeginChild("##right", ImVec2(0, -statusH));
+            DrawBrowseView();
+            ImGui::EndChild();
+        }
+        else if (!m_tree)
         {
             ImGui::BeginChild("##welcome", ImVec2(0, -statusH));
             DrawWelcome();
@@ -760,6 +874,7 @@ namespace gex
         DrawStatusBar();
         HandleGlobalShortcuts();
         DrawPopups();
+        DrawSettings();
         DrawDropOverlay();
         ImGui::End();
         m_dropZones.swap(m_dropZonesBuild);   // used by OLE drag callbacks until the next frame
@@ -782,11 +897,15 @@ namespace gex
         }
         if (ImGui::IsKeyPressed(ImGuiKey_F5) && m_tree)
         {
-            if (io.KeyCtrl) StartScan(m_tree->rootPath);
+            if (IsBrowse()) { if (m_cur) EnterFolder(m_cur); }
+            else if (io.KeyCtrl) StartScan(m_tree->rootPath);
             else if (m_cur) QueueSubtreeScan(m_tree->FullPath(m_cur));
         }
+        if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_M) && m_set.explorerMode && m_set.analyzerMode)
+            SetMode(IsBrowse() ? Mode_Analyzer : Mode_Explorer);
+        if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Comma)) m_showSettings = true;
         if (io.KeyCtrl && io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_N) && m_cur) DoNewFolder(m_cur);
-        if (io.KeyCtrl && !io.KeyShift)
+        if (io.KeyCtrl && !io.KeyShift && !IsBrowse())
         {
             for (int i = 0; i < 5; ++i) if (ImGui::IsKeyPressed((ImGuiKey)(ImGuiKey_1 + i))) m_requestTab = i;
         }
@@ -839,7 +958,7 @@ namespace gex
                 else DoOpen(paths);
             }
         }
-        if (ImGui::IsKeyPressed(ImGuiKey_Backspace) && mode == List_Explorer) GoUp();
+        if (ImGui::IsKeyPressed(ImGuiKey_Backspace) && IsFolderList(mode)) GoUp();
         if (ImGui::IsKeyPressed(ImGuiKey_Delete) && !paths.empty()) RequestDelete(paths, io.KeyShift);
         if (ImGui::IsKeyPressed(ImGuiKey_F2) && paths.size() == 1) RequestRename(paths[0]);
         if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_A))
@@ -855,11 +974,11 @@ namespace gex
             shell::SetClipboardText(all);
         }
         if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_X) && !paths.empty()) DoCopy(paths, true);
-        if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_V) && mode == List_Explorer) DoPaste(m_cur);
+        if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_V) && IsFolderList(mode)) DoPaste(m_cur);
         if ((io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_F10)) || ImGui::IsKeyPressed(ImGuiKey_Menu))
         {
             if (!paths.empty()) OpenItemMenu(paths, io.KeyShift);
-            else if (mode == List_Explorer) OpenBackgroundMenu(m_cur, io.KeyShift);
+            else if (IsFolderList(mode)) OpenBackgroundMenu(m_cur, io.KeyShift);
         }
     }
 }
@@ -1054,5 +1173,172 @@ namespace gex
         dl->AddRectFilled(ImVec2(p.x - 6, p.y - 4), ImVec2(p.x + ts.x + 6, p.y + ts.y + 4), IM_COL32(28, 32, 48, 235), 5.0f);
         dl->AddRect(ImVec2(p.x - 6, p.y - 4), ImVec2(p.x + ts.x + 6, p.y + ts.y + 4), col, 5.0f);
         dl->AddText(p, IM_COL32(235, 238, 245, 255), label.c_str());
+    }
+}
+
+namespace gex
+{
+    // ===================================================================== paste picture / text as a file
+    bool App::PasteClipboardAsFile(Node* dir, uint32_t kind)
+    {
+        if (!m_tree || !dir) return false;
+        const bool image = kind == shell::kClipImage;
+        const std::wstring folder = m_tree->FullPath(dir);
+        char stamp[64];
+        const std::time_t t = std::time(nullptr);
+        std::tm tm{};
+        localtime_s(&tm, &t);
+        std::strftime(stamp, sizeof(stamp), "%Y-%m-%d %H-%M-%S", &tm);
+        const std::wstring base = std::wstring(image ? L"Pasted image " : L"Pasted text ") + ToWide(stamp);
+        const std::wstring ext = image ? L".png" : L".txt";
+        std::wstring path = JoinPath(folder, base + ext);
+        for (int i = 2; shell::Exists(path) && i < 1000; ++i) path = JoinPath(folder, base + L" (" + std::to_wstring(i) + L")" + ext);
+
+        std::string err;
+        const bool ok = image ? shell::SaveClipboardImageAsPng(path, &err) : shell::SaveClipboardTextAsFile(path);
+        if (!ok)
+        {
+            m_errorText = image ? "Could not save the picture: " + err : std::string("Could not save the text (empty clipboard or access denied).");
+            m_openError = true;
+            return false;
+        }
+        ShallowRefresh(dir);
+        if (Node* n = m_tree->Find(path)) { SelectOnly(n); m_reveal = n; }
+        if (m_set.renameAfterPaste) RequestRename(path);   // type a name right away, like a new folder
+        return true;
+    }
+
+    // ===================================================================== modes
+    void App::ResetViews()
+    {
+        ClearSelection();
+        m_explorerList = ListState(); m_topList = ListState(); m_typeFilesList = ListState(); m_recentScanList = ListState();
+        m_tmMain.Invalidate(); m_tmExplorer.Invalidate();
+        m_tmRoot = nullptr; m_tmHover = nullptr; m_reveal = nullptr; m_ctxBgDir = nullptr;
+        m_dropDir = nullptr;
+        m_dropZones.clear(); m_dropZonesBuild.clear();   // OLE callbacks may arrive before the next frame
+        m_treeOpen.clear();
+        m_typeStatsKey = ~0ull;
+        m_treeScrollX = 0.0f;
+    }
+
+    void App::SetMode(int mode)
+    {
+        if (mode == m_mode) return;
+        if (mode == Mode_Explorer && !m_set.explorerMode) return;
+        if (mode == Mode_Analyzer && !m_set.analyzerMode) return;
+        const std::wstring curPath = (m_tree && m_cur) ? m_tree->FullPath(m_cur) : std::wstring();
+        if (IsBrowse() && !curPath.empty()) m_set.browsePath = curPath;
+        std::swap(m_tree, m_stash);
+        m_mode = mode;
+        m_set.mode = mode;
+        ResetViews();
+        m_cur = nullptr;
+        m_back.clear(); m_fwd.clear();
+        m_folderWatcher.Stop();
+        m_subQueue.clear();
+        m_requestTab = Tab_Explorer;
+        if (IsBrowse())
+            BrowseTo(curPath.empty() ? DefaultBrowsePath() : curPath, false);
+        else if (m_tree)
+        {
+            Node* n = curPath.empty() ? nullptr : m_tree->Find(curPath);
+            m_cur = (n && n->IsDir()) ? n : m_tree->root;
+            m_tmRoot = m_cur;
+            m_syncTreeToCur = true;
+        }
+        SaveSettings();
+    }
+
+    std::wstring App::DefaultBrowsePath() const
+    {
+        if (m_set.startFolder == 0 && !m_set.browsePath.empty())
+        {
+            shell::Stat st;
+            if (shell::GetStat(m_set.browsePath, st) && st.isDir) return m_set.browsePath;
+        }
+        return shell::KnownFolder(shell::Folder_Home);
+    }
+
+    // Explorer mode: the tree is built lazily, one listed folder at a time (no scan).
+    bool App::BrowseTo(const std::wstring& pathIn, bool addHistory)
+    {
+        std::wstring path = NormalizeDirPath(pathIn);
+        shell::Stat st;
+        if (!shell::GetStat(path, st))
+        {
+            m_errorText = "Cannot open \"" + ToUtf8(path) + "\".\nThe folder does not exist or is not reachable.";
+            m_openError = true;
+            return false;
+        }
+        std::wstring selectFile;
+        if (!st.isDir) { selectFile = path; path = ParentPath(path); }
+
+        // volume root: "C:\" or "\\server\share"
+        std::wstring root;
+        if (path.size() > 2 && path[0] == L'\\' && path[1] == L'\\')
+        {
+            size_t a = path.find(L'\\', 2);
+            size_t b = a == std::wstring::npos ? std::wstring::npos : path.find(L'\\', a + 1);
+            root = b == std::wstring::npos ? path : path.substr(0, b);
+        }
+        else root = path.substr(0, 3);
+
+        if (!m_tree || !PathEquals(m_tree->rootPath, root))
+        {
+            const std::wstring from = (m_tree && m_cur && addHistory) ? m_tree->FullPath(m_cur) : std::wstring();
+            ResetViews();
+            m_cur = nullptr;
+            m_tree.reset(new FileTree(root));
+            m_tree->root->flags |= NF_Shallow | NF_SizeUnknown;
+            if (!from.empty()) { m_back.push_back(from); m_fwd.clear(); addHistory = false; }
+        }
+        // walk down, listing each folder on the way the first time
+        Node* n = m_tree->root;
+        if (n->flags & NF_Shallow) ShallowRefresh(n);
+        size_t pos = m_tree->rootPath.size();
+        while (pos < path.size())
+        {
+            if (path[pos] == L'\\') { ++pos; continue; }
+            size_t end = path.find(L'\\', pos);
+            if (end == std::wstring::npos) end = path.size();
+            const std::wstring part = JoinPath(m_tree->FullPath(n), path.substr(pos, end - pos));
+            Node* next = m_tree->Find(part);
+            if (!next) { ShallowRefresh(n); next = m_tree->Find(part); }
+            if (!next || !next->IsDir()) break;
+            n = next;
+            if (n->flags & NF_Shallow) ShallowRefresh(n);
+            pos = end + 1;
+        }
+        if (n == m_cur) EnterFolder(n);   // same folder: just refresh
+        else Navigate(n, addHistory);
+        if (!selectFile.empty())
+            if (Node* f = m_tree->Find(selectFile)) { SelectOnly(f); m_reveal = f; }
+        return true;
+    }
+
+    void App::EnterFolder(Node* dir)
+    {
+        if (!m_tree || !dir) return;
+        ShallowRefresh(dir);   // Explorer re-reads a folder each time it is opened
+        const std::wstring path = m_tree->FullPath(dir);
+        m_set.browsePath = path;
+        if (m_set.liveFolder) m_folderWatcher.Start(path, false);
+        else m_folderWatcher.Stop();
+        if (m_set.folderSizes)
+        {
+            m_subQueue.clear();   // sizes for this folder only, biggest wait first
+            for (Node* c : dir->children)
+                if (c->IsDir() && (c->flags & NF_SizeUnknown) && !(c->flags & NF_Reparse)) QueueSubtreeScan(m_tree->FullPath(c));
+        }
+    }
+
+    void App::PollFolderWatcher()
+    {
+        if (!IsBrowse() || !m_tree || !m_folderWatcher.IsRunning()) return;
+        std::vector<FsEvent> events;
+        if (!m_folderWatcher.Drain(events, 5000)) return;
+        for (const FsEvent& ev : events) ApplyEventToTree(ev);
+        PruneSelection();
     }
 }

@@ -11,6 +11,7 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shobjidl.h>
+#include <wincodec.h>
 #include <wrl/client.h>
 #include <algorithm>
 
@@ -359,6 +360,214 @@ namespace gex::shell
         return true;
     }
 
+    // ------------------------------------------------------------------ paste clipboard content as a new file
+    static UINT PngClipboardFormat() { static UINT f = ::RegisterClipboardFormatW(L"PNG"); return f; }
+
+    uint32_t ClipboardContent()
+    {
+        uint32_t r = 0;
+        if (::IsClipboardFormatAvailable(CF_HDROP)) r |= kClipFiles;
+        if (::IsClipboardFormatAvailable(PngClipboardFormat()) || ::IsClipboardFormatAvailable(CF_DIBV5) ||
+            ::IsClipboardFormatAvailable(CF_DIB) || ::IsClipboardFormatAvailable(CF_BITMAP)) r |= kClipImage;
+        if (::IsClipboardFormatAvailable(CF_UNICODETEXT)) r |= kClipText;
+        return r;
+    }
+
+    static bool WriteWholeFile(const std::wstring& path, const void* data, size_t size)
+    {
+        HANDLE h = ::CreateFileW(LongPathIfNeeded(path).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return false;
+        DWORD written = 0;
+        const BOOL ok = ::WriteFile(h, data, (DWORD)size, &written, nullptr) && written == size;
+        ::CloseHandle(h);
+        if (!ok) ::DeleteFileW(LongPathIfNeeded(path).c_str());
+        return ok != FALSE;
+    }
+
+    // Encode top-down BGRA pixels (or a WIC source) to PNG with adaptive filtering (best lossless compression WIC offers).
+    static bool EncodePng(const std::wstring& path, IWICImagingFactory* wic, IWICBitmapSource* source, std::string* error)
+    {
+        UINT w = 0, h = 0;
+        source->GetSize(&w, &h);
+        ComPtr<IWICStream> stream;
+        ComPtr<IWICBitmapEncoder> enc;
+        ComPtr<IWICBitmapFrameEncode> frame;
+        ComPtr<IPropertyBag2> props;
+        if (FAILED(wic->CreateStream(&stream)) ||
+            FAILED(stream->InitializeFromFilename(LongPathIfNeeded(path).c_str(), GENERIC_WRITE)) ||
+            FAILED(wic->CreateEncoder(GUID_ContainerFormatPng, nullptr, &enc)) ||
+            FAILED(enc->Initialize(stream.Get(), WICBitmapEncoderNoCache)) ||
+            FAILED(enc->CreateNewFrame(&frame, &props)))
+        {
+            if (error) *error = "Cannot create the PNG file";
+            return false;
+        }
+        PROPBAG2 opt{};
+        opt.pstrName = (LPOLESTR)L"FilterOption";
+        VARIANT v;
+        ::VariantInit(&v);
+        v.vt = VT_UI1;
+        v.bVal = WICPngFilterAdaptive;
+        props->Write(1, &opt, &v);
+        WICPixelFormatGUID fmt;
+        source->GetPixelFormat(&fmt);
+        HRESULT hr = frame->Initialize(props.Get());
+        if (SUCCEEDED(hr)) hr = frame->SetSize(w, h);
+        WICPixelFormatGUID want = fmt;
+        if (SUCCEEDED(hr)) hr = frame->SetPixelFormat(&want);
+        if (SUCCEEDED(hr))
+        {
+            if (want == fmt) hr = frame->WriteSource(source, nullptr);
+            else
+            {
+                ComPtr<IWICFormatConverter> conv;
+                hr = wic->CreateFormatConverter(&conv);
+                if (SUCCEEDED(hr)) hr = conv->Initialize(source, want, WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom);
+                if (SUCCEEDED(hr)) hr = frame->WriteSource(conv.Get(), nullptr);
+            }
+        }
+        if (SUCCEEDED(hr)) hr = frame->Commit();
+        if (SUCCEEDED(hr)) hr = enc->Commit();
+        stream.Reset(); frame.Reset(); enc.Reset();
+        if (FAILED(hr))
+        {
+            ::DeleteFileW(LongPathIfNeeded(path).c_str());
+            if (error) *error = "PNG encoding failed";
+            return false;
+        }
+        return true;
+    }
+
+    bool SaveClipboardImageAsPng(const std::wstring& path, std::string* error)
+    {
+        if (!::OpenClipboard(g_hwnd)) { if (error) *error = "The clipboard is busy"; return false; }
+
+        // 1) the copying app (browser, image editor...) already provided PNG data: keep it as is
+        if (HGLOBAL hPng = ::GetClipboardData(PngClipboardFormat()))
+        {
+            const size_t size = ::GlobalSize(hPng);
+            const void* p = ::GlobalLock(hPng);
+            std::vector<uint8_t> bytes;
+            if (p && size > 8) bytes.assign((const uint8_t*)p, (const uint8_t*)p + size);
+            if (p) ::GlobalUnlock(hPng);
+            ::CloseClipboard();
+            if (bytes.size() > 8 && memcmp(bytes.data(), "\x89PNG", 4) == 0)
+            {
+                if (WriteWholeFile(path, bytes.data(), bytes.size())) return true;
+                if (error) *error = "Cannot write the file";
+                return false;
+            }
+            if (!::OpenClipboard(g_hwnd)) { if (error) *error = "The clipboard is busy"; return false; }
+        }
+
+        // 2) a device independent bitmap: copy the pixels to top-down BGRA (keeps transparency)
+        std::vector<uint8_t> pixels;
+        UINT w = 0, h = 0;
+        bool haveAlpha = false;
+        HGLOBAL hDib = ::GetClipboardData(CF_DIBV5);
+        if (!hDib) hDib = ::GetClipboardData(CF_DIB);
+        if (hDib)
+        {
+            const BITMAPINFOHEADER* bi = (const BITMAPINFOHEADER*)::GlobalLock(hDib);
+            const size_t total = ::GlobalSize(hDib);
+            if (bi && total >= sizeof(BITMAPINFOHEADER) && bi->biWidth > 0 && bi->biHeight != 0 &&
+                (bi->biBitCount == 32 || bi->biBitCount == 24) && (bi->biCompression == BI_RGB || bi->biCompression == BI_BITFIELDS))
+            {
+                bool standardMasks = true;
+                size_t offset = bi->biSize;
+                if (bi->biCompression == BI_BITFIELDS)
+                {
+                    const DWORD* masks = bi->biSize >= sizeof(BITMAPV5HEADER) ? &((const BITMAPV5HEADER*)bi)->bV5RedMask : (const DWORD*)((const uint8_t*)bi + bi->biSize);
+                    standardMasks = masks[0] == 0x00FF0000 && masks[1] == 0x0000FF00 && masks[2] == 0x000000FF;
+                    if (bi->biSize == sizeof(BITMAPINFOHEADER)) offset += 12;
+                }
+                offset += (size_t)bi->biClrUsed * 4;
+                w = (UINT)bi->biWidth;
+                h = (UINT)(bi->biHeight < 0 ? -bi->biHeight : bi->biHeight);
+                const bool topDown = bi->biHeight < 0;
+                const size_t srcStride = (((size_t)w * bi->biBitCount + 31) / 32) * 4;
+                if (standardMasks && offset + srcStride * h <= total)
+                {
+                    pixels.resize((size_t)w * h * 4);
+                    const uint8_t* src = (const uint8_t*)bi + offset;
+                    bool anyAlpha = false;
+                    for (UINT y = 0; y < h; ++y)
+                    {
+                        const uint8_t* s = src + srcStride * (topDown ? y : h - 1 - y);
+                        uint8_t* d = pixels.data() + (size_t)y * w * 4;
+                        for (UINT x = 0; x < w; ++x)
+                        {
+                            d[0] = s[0]; d[1] = s[1]; d[2] = s[2];
+                            d[3] = bi->biBitCount == 32 ? s[3] : 255;
+                            if (d[3] != 0) anyAlpha = true;
+                            s += bi->biBitCount / 8;
+                            d += 4;
+                        }
+                    }
+                    // many apps leave the alpha byte at 0: treat that as an opaque picture
+                    for (size_t i = 3; i < pixels.size(); i += 4)
+                    {
+                        if (!anyAlpha) pixels[i] = 255;
+                        else if (pixels[i] != 255) haveAlpha = true;
+                    }
+                }
+            }
+            ::GlobalUnlock(hDib);
+        }
+        HBITMAP hbm = nullptr;
+        if (pixels.empty())
+        {
+            // 3) anything else (palettes, 16-bit...): let GDI/WIC convert the bitmap
+            if (HBITMAP clip = (HBITMAP)::GetClipboardData(CF_BITMAP))
+                hbm = (HBITMAP)::CopyImage(clip, IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION);
+        }
+        ::CloseClipboard();
+        if (pixels.empty() && !hbm) { if (error) *error = "The clipboard holds no picture GEX can read"; return false; }
+
+        ComPtr<IWICImagingFactory> wic;
+        if (FAILED(::CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))))
+        {
+            if (hbm) ::DeleteObject(hbm);
+            if (error) *error = "Windows Imaging Component is not available";
+            return false;
+        }
+        ComPtr<IWICBitmap> bmp;
+        HRESULT hr;
+        if (!pixels.empty())
+        {
+            if (haveAlpha)
+                hr = wic->CreateBitmapFromMemory(w, h, GUID_WICPixelFormat32bppBGRA, w * 4, (UINT)pixels.size(), pixels.data(), &bmp);
+            else
+            {
+                // opaque picture: store 24-bit, which compresses better
+                std::vector<uint8_t> rgb((size_t)w * h * 3);
+                for (size_t i = 0, j = 0; i < pixels.size(); i += 4, j += 3) { rgb[j] = pixels[i]; rgb[j + 1] = pixels[i + 1]; rgb[j + 2] = pixels[i + 2]; }
+                hr = wic->CreateBitmapFromMemory(w, h, GUID_WICPixelFormat24bppBGR, w * 3, (UINT)rgb.size(), rgb.data(), &bmp);
+            }
+        }
+        else
+        {
+            hr = wic->CreateBitmapFromHBITMAP(hbm, nullptr, WICBitmapIgnoreAlpha, &bmp);
+            ::DeleteObject(hbm);
+        }
+        if (FAILED(hr)) { if (error) *error = "Cannot read the clipboard picture"; return false; }
+        return EncodePng(path, wic.Get(), bmp.Get(), error);
+    }
+
+    bool SaveClipboardTextAsFile(const std::wstring& path)
+    {
+        if (!::OpenClipboard(g_hwnd)) return false;
+        std::string utf8;
+        if (HGLOBAL h = ::GetClipboardData(CF_UNICODETEXT))
+        {
+            const wchar_t* w = (const wchar_t*)::GlobalLock(h);
+            if (w) { utf8 = ToUtf8(w); ::GlobalUnlock(h); }
+        }
+        ::CloseClipboard();
+        if (utf8.empty()) return false;
+        return WriteWholeFile(path, utf8.data(), utf8.size());
+    }
+
     // ------------------------------------------------------------------ native context menu
     static MenuResult RunContextMenu(IContextMenu* cm, int x, int y, bool extended)
     {
@@ -610,6 +819,22 @@ namespace gex::shell
     }
 
     // ------------------------------------------------------------------ misc
+    void WakeUiThread()
+    {
+        if (g_hwnd) ::PostMessageW(g_hwnd, WM_NULL, 0, 0);
+    }
+
+    std::wstring KnownFolder(KnownFolderId id)
+    {
+        const KNOWNFOLDERID* ids[] = { &FOLDERID_Profile, &FOLDERID_Desktop, &FOLDERID_Documents, &FOLDERID_Downloads,
+                                       &FOLDERID_Pictures, &FOLDERID_Music, &FOLDERID_Videos };
+        PWSTR p = nullptr;
+        std::wstring out;
+        if (SUCCEEDED(::SHGetKnownFolderPath(*ids[(int)id], 0, nullptr, &p))) out = p;
+        if (p) ::CoTaskMemFree(p);
+        return out;
+    }
+
     bool PickFolder(std::wstring& out)
     {
         ComPtr<IFileOpenDialog> dlg;

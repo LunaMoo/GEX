@@ -23,6 +23,23 @@ Optional command line: `GEX.exe "D:\Some\Folder"` starts scanning that folder.
 
 ## Features
 
+GEX has two modes; switch with the buttons in the menu bar or **Ctrl+M**, and turn either off in *Settings*:
+
+- **Explorer mode**: a clean, fast file manager for everyday use. Folders open instantly (no scan) and update live.
+  On the left: Quick access (Home, Desktop, Downloads...), your drives and the folder tree. Folder sizes can be
+  calculated in the background (off by default) or for one folder from its right-click menu.
+  *Analyze this folder* switches to the Analyzer for it.
+- **Analyzer mode**: everything below - scan, sizes, treemap, largest files, file types, live monitor.
+
+**Everyday use**
+- **System tray and global shortcut**: GEX stays in the tray and opens from anywhere with **Win+Shift+E**
+  (Windows itself uses Win+E for Explorer); pick another key in *Settings*. Optionally starts with Windows, in the tray.
+  Only one GEX runs: starting it again just brings it to the front.
+- **Paste pictures and text as files**: Ctrl+V in a folder when the clipboard holds a picture (screenshot, copied
+  image) saves it as a lossless `.png`; copied text becomes a `.txt`. Type a name right away, like a new folder.
+- **Everything optional**: *Settings* turns off any tab, the Recycle Bin card, the drive bar, the folder tree, live
+  updates... Turned-off features use no memory or CPU, and GEX draws nothing while it sits in the tray.
+
 **Scanning**
 - Multithreaded scanner (`FindFirstFileExW` with large fetch). Uses about 3 threads on spinning hard drives and more on SSD/NVMe (auto-detected, adjustable in *View*).
 - Counts hidden and system files, `pagefile.sys`, `hiberfil.sys` and so on. Junctions and symlinks are shown but not followed, so nothing is counted twice.
@@ -71,10 +88,13 @@ Optional command line: `GEX.exe "D:\Some\Folder"` starts scanning that folder.
 | Ctrl+Shift+N | New folder |
 | Alt+Enter | Properties |
 | Shift+F10, Menu key | Windows context menu |
-| F5 / Ctrl+F5 | Rescan current folder / everything |
+| F5 / Ctrl+F5 | Refresh (Explorer mode) or rescan current folder / everything (Analyzer) |
 | Ctrl+F | Filter current folder |
 | Ctrl+L, F4, Alt+D | Type a path |
-| Ctrl+1 to Ctrl+5 | Switch tabs |
+| Win+Shift+E | Open GEX from anywhere (configurable) |
+| Ctrl+M | Switch Explorer / Analyzer mode |
+| Ctrl+, | Settings |
+| Ctrl+1 to Ctrl+5 | Switch Analyzer tabs |
 | Drag outside the names | Box select (Ctrl adds) |
 
 ## Notes
@@ -92,7 +112,8 @@ src/Scanner.*             multithreaded scanner (+ MFT fast path)
 src/MftReader.*           NTFS master file table parser
 src/FileTree.*            in-memory tree (arena allocated) + live mutations
 src/Watcher.*             ReadDirectoryChangesW live monitor
-src/ShellOps.*            IFileOperation, IContextMenu, clipboard, drag & drop, properties
+src/ShellOps.*            IFileOperation, IContextMenu, clipboard (incl. paste as PNG/TXT), drag & drop, properties
+src/SystemIntegration.*   tray icon, global hotkey, single instance, start with Windows
 src/Treemap.*             squarified treemap renderer
 src/IconCache.*           shell icons -> D3D11 textures
 src/FileTypes.*           extension -> media group table and colors

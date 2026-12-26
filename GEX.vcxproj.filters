@@ -34,6 +34,9 @@
     <ClCompile Include="src\Scanner.cpp">
       <Filter>Source</Filter>
     </ClCompile>
+    <ClCompile Include="src\SystemIntegration.cpp">
+      <Filter>Source</Filter>
+    </ClCompile>
     <ClCompile Include="src\ShellOps.cpp">
       <Filter>Source</Filter>
     </ClCompile>
@@ -85,6 +88,9 @@
       <Filter>Headers</Filter>
     </ClInclude>
     <ClInclude Include="src\Scanner.h">
+      <Filter>Headers</Filter>
+    </ClInclude>
+    <ClInclude Include="src\SystemIntegration.h">
       <Filter>Headers</Filter>
     </ClInclude>
     <ClInclude Include="src\ShellOps.h">

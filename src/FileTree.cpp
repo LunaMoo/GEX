@@ -256,7 +256,7 @@ namespace gex
         dir->size = sub->root->size;
         dir->fileCount = sub->root->fileCount;
         dir->dirCount = sub->root->dirCount;
-        dir->flags = (uint8_t)((dir->flags & ~(NF_Error | NF_Partial)) | (sub->root->flags & (NF_Error | NF_Partial)));
+        dir->flags = (uint8_t)((dir->flags & ~(NF_Error | NF_Partial | NF_Shallow | NF_SizeUnknown)) | (sub->root->flags & (NF_Error | NF_Partial)));
         scanErrors += sub->scanErrors;
 
         m_allFiles.insert(m_allFiles.end(), sub->m_allFiles.begin(), sub->m_allFiles.end());

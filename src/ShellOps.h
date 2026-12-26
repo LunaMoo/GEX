@@ -39,6 +39,13 @@ namespace gex::shell
     bool ClipboardHasFiles();
     void ClearClipboard();
     bool SetClipboardText(const std::string& utf8);
+    // What the clipboard holds that GEX can paste as a new file
+    enum : uint32_t { kClipFiles = 1, kClipImage = 2, kClipText = 4 };
+    uint32_t ClipboardContent();
+    // Saves the clipboard picture as a lossless PNG (PNG data from the copying app is kept byte for byte).
+    bool SaveClipboardImageAsPng(const std::wstring& path, std::string* error = nullptr);
+    // Saves the clipboard text as UTF-8.
+    bool SaveClipboardTextAsFile(const std::wstring& path);
 
     // --- native Windows context menu ---
     enum class MenuResult { None, Invoked, Rename, Delete, Failed };
@@ -83,6 +90,9 @@ namespace gex::shell
     void RevokeDropTarget();
 
     // --- misc ---
+    void WakeUiThread();   // safe from any thread: makes the main loop render a frame
+    enum KnownFolderId { Folder_Home, Folder_Desktop, Folder_Documents, Folder_Downloads, Folder_Pictures, Folder_Music, Folder_Videos };
+    std::wstring KnownFolder(KnownFolderId id);
     bool PickFolder(std::wstring& out);
     bool RelaunchAsAdmin(const std::wstring& args);
     void MessageBoxError(const std::string& utf8Text);

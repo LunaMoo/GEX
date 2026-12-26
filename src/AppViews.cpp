@@ -172,7 +172,7 @@ namespace gex
         const double now = ImGui::GetTime();
         const bool paramsChanged = key != st.key;
         // Live monitor changes bump the tree version constantly: rebuild big flat lists less often.
-        const double minInterval = mode == List_Explorer ? 0.5 : 2.0;
+        const double minInterval = IsFolderList(mode) ? 0.5 : 2.0;
         const bool versionChanged = st.version != m_tree->version && now - st.builtAt > minInterval;
         if (paramsChanged || versionChanged)
         {
@@ -196,20 +196,36 @@ namespace gex
         const ImGuiTableFlags tflags = ImGuiTableFlags_Resizable | ImGuiTableFlags_Reorderable | ImGuiTableFlags_Hideable |
             ImGuiTableFlags_Sortable | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_BordersInnerV |
             ImGuiTableFlags_SizingFixedFit;
-        const bool flat = mode != List_Explorer;
-        const int ncols = 6;
-        if (ImGui::BeginTable("##t", ncols, tflags, ImVec2(0, 0)))
+        const bool flat = !IsFolderList(mode);
+        const bool browse = mode == List_Browse;
+        // column ids: 0 name, 1 size, 2 percent, 3 items, 4 modified, 5 type, 6 folder
+        static const int kExplorerCols[] = { 0, 1, 2, 3, 4, 5 };
+        static const int kFlatCols[] = { 0, 1, 2, 4, 5, 6 };
+        static const int kBrowseCols[] = { 0, 4, 5, 1 };          // Windows Explorer's own order
+        const int* cols = browse ? kBrowseCols : flat ? kFlatCols : kExplorerCols;
+        const int ncols = browse ? 4 : 6;
+        if (ImGui::BeginTable(browse ? "##tb" : "##t", ncols, tflags, ImVec2(0, 0)))
         {
             const float s = m_uiScale;
-            auto def = [&](int col) { return (ImGuiTableColumnFlags)(col == defaultSortCol ? (ImGuiTableColumnFlags_DefaultSort | ImGuiTableColumnFlags_PreferSortDescending) : 0); };
+            auto def = [&](int col)
+            {
+                if (col != defaultSortCol) return (ImGuiTableColumnFlags)0;
+                return (ImGuiTableColumnFlags)(ImGuiTableColumnFlags_DefaultSort | (col == 0 ? 0 : ImGuiTableColumnFlags_PreferSortDescending));
+            };
             ImGui::TableSetupScrollFreeze(0, 1);
-            ImGui::TableSetupColumn("Name", ImGuiTableColumnFlags_WidthStretch | ImGuiTableColumnFlags_NoHide | def(0), 0.0f, 0);
-            ImGui::TableSetupColumn("Size", ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_PreferSortDescending | def(1), 90 * s, 1);
-            ImGui::TableSetupColumn(flat ? "% of total" : "% of folder", ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_PreferSortDescending | def(2), 120 * s, 2);
-            if (!flat) ImGui::TableSetupColumn("Items", ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_PreferSortDescending | def(3), 80 * s, 3);
-            ImGui::TableSetupColumn("Modified", ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_PreferSortDescending | def(4), 130 * s, 4);
-            ImGui::TableSetupColumn("Type", ImGuiTableColumnFlags_WidthFixed | def(5), 110 * s, 5);
-            if (flat) ImGui::TableSetupColumn("Folder", ImGuiTableColumnFlags_WidthStretch | def(6), 0.0f, 6);
+            for (int k = 0; k < ncols; ++k)
+            {
+                switch (cols[k])
+                {
+                case 0: ImGui::TableSetupColumn("Name", ImGuiTableColumnFlags_WidthStretch | ImGuiTableColumnFlags_NoHide | def(0), 0.0f, 0); break;
+                case 1: ImGui::TableSetupColumn("Size", ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_PreferSortDescending | def(1), 90 * s, 1); break;
+                case 2: ImGui::TableSetupColumn(flat ? "% of total" : "% of folder", ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_PreferSortDescending | def(2), 120 * s, 2); break;
+                case 3: ImGui::TableSetupColumn("Items", ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_PreferSortDescending | def(3), 80 * s, 3); break;
+                case 4: ImGui::TableSetupColumn(browse ? "Date modified" : "Modified", ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_PreferSortDescending | def(4), 130 * s, 4); break;
+                case 5: ImGui::TableSetupColumn("Type", ImGuiTableColumnFlags_WidthFixed | def(5), 110 * s, 5); break;
+                case 6: ImGui::TableSetupColumn("Folder", ImGuiTableColumnFlags_WidthStretch | def(6), 0.0f, 6); break;
+                }
+            }
             ImGui::TableHeadersRow();
 
             if (ImGuiTableSortSpecs* ss = ImGui::TableGetSortSpecs())
@@ -225,7 +241,7 @@ namespace gex
                 }
             }
 
-            if (m_reveal && mode == List_Explorer)
+            if (m_reveal && IsFolderList(mode))
             {
                 for (size_t i = 0; i < st.rows.size(); ++i)
                     if (st.rows[i] == m_reveal) { st.focus = st.anchor = (int)i; st.scrollToFocus = true; break; }
@@ -311,30 +327,37 @@ namespace gex
                     if (!n->IsDir() && icons::NeedsFullPath(n->name)) { fullPath = m_tree->FullPath(n); hint = &fullPath; }
                     DrawNameCell(n, hint);
 
-                    ImGui::TableNextColumn();
-                    TextRight(FormatSize(n->size).c_str());
-                    ImGui::TableNextColumn();
-                    DrawSizeBar(n->size, flat ? percentOf : (n->parent ? n->parent->size : percentOf), n->ColorCategory());
-                    if (!flat)
+                    for (int k = 1; k < ncols; ++k)
                     {
                         ImGui::TableNextColumn();
-                        if (n->IsDir()) { TextRight(FormatCount((uint64_t)n->fileCount + n->dirCount).c_str()); }
-                    }
-                    ImGui::TableNextColumn();
-                    ImGui::TextDisabled("%s", FormatFileTime(n->mtime).c_str());
-                    ImGui::TableNextColumn();
-                    {
-                        const std::string ext = n->IsDir() ? std::string() : ExtensionOf(n->name);
-                        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(CategoryColorU32(n->ColorCategory(), 0.95f)));
-                        if (n->IsDir()) ImGui::TextUnformatted((n->flags & NF_Reparse) ? "Link" : "Folder");
-                        else if (!ext.empty()) { std::string up = ext; for (char& c : up) if (c >= 'a' && c <= 'z') c = (char)(c - 32); ImGui::Text("%s", up.c_str()); ImGui::SameLine(0, 4); ImGui::TextDisabled("%s", CategoryName(n->category)); }
-                        else ImGui::TextUnformatted(CategoryName(n->category));
-                        ImGui::PopStyleColor();
-                    }
-                    if (flat)
-                    {
-                        ImGui::TableNextColumn();
-                        if (n->parent) ImGui::TextDisabled("%s", m_tree->FullPathUtf8(n->parent).c_str());
+                        switch (cols[k])
+                        {
+                        case 1:
+                            if (!(n->IsDir() && (n->flags & NF_SizeUnknown))) TextRight(FormatSize(n->size).c_str());
+                            break;
+                        case 2:
+                            DrawSizeBar(n->size, flat ? percentOf : (n->parent ? n->parent->size : percentOf), n->ColorCategory());
+                            break;
+                        case 3:
+                            if (n->IsDir()) TextRight(FormatCount((uint64_t)n->fileCount + n->dirCount).c_str());
+                            break;
+                        case 4:
+                            ImGui::TextDisabled("%s", FormatFileTime(n->mtime).c_str());
+                            break;
+                        case 5:
+                        {
+                            const std::string ext = n->IsDir() ? std::string() : ExtensionOf(n->name);
+                            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(CategoryColorU32(n->ColorCategory(), 0.95f)));
+                            if (n->IsDir()) ImGui::TextUnformatted((n->flags & NF_Reparse) ? "Link" : "Folder");
+                            else if (!ext.empty()) { std::string up = ext; for (char& c : up) if (c >= 'a' && c <= 'z') c = (char)(c - 32); ImGui::Text("%s", up.c_str()); ImGui::SameLine(0, 4); ImGui::TextDisabled("%s", CategoryName(n->category)); }
+                            else ImGui::TextUnformatted(CategoryName(n->category));
+                            ImGui::PopStyleColor();
+                            break;
+                        }
+                        case 6:
+                            if (n->parent) ImGui::TextDisabled("%s", m_tree->FullPathUtf8(n->parent).c_str());
+                            break;
+                        }
                     }
                     ImGui::PopID();
                 }
@@ -351,10 +374,10 @@ namespace gex
         }
         // right click on empty space -> folder background menu
         if (ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) && !ImGui::IsAnyItemHovered() &&
-            ImGui::IsMouseReleased(ImGuiMouseButton_Right) && mode == List_Explorer)
+            ImGui::IsMouseReleased(ImGuiMouseButton_Right) && IsFolderList(mode))
         { ClearSelection(); OpenBackgroundMenu(m_cur, io.KeyShift); }
         HandleListShortcuts(st, mode);
-        if (mode == List_Explorer && m_cur)   // dropping on empty space or a file row = into the current folder
+        if (IsFolderList(mode) && m_cur)   // dropping on empty space or a file row = into the current folder
             AddDropZone(ImGui::GetWindowPos(), ImVec2(ImGui::GetWindowPos().x + ImGui::GetWindowWidth(), ImGui::GetWindowPos().y + ImGui::GetWindowHeight()), m_cur, Drop_Folder);
         ImGui::EndChild();
         ImGui::PopID();
@@ -446,7 +469,8 @@ namespace gex
         // visible sub folders
         std::vector<Node*> kids;
         for (Node* c : n->children) if (c->IsDir() && PassesFilter(c)) kids.push_back(c);
-        const bool hasKids = !kids.empty();
+        const bool shallow = (n->flags & NF_Shallow) != 0;   // Explorer mode: not listed yet, may have sub folders
+        const bool hasKids = !kids.empty() || shallow;
         if (m_syncTreeToCur && hasKids && (IsAncestor(n, m_cur))) m_treeOpen.insert(n);
         bool open = hasKids && m_treeOpen.count(n) != 0;
 
@@ -461,8 +485,9 @@ namespace gex
             ImGui::TableNextColumn();
             DrawSizeBar(n->size, n->parent ? n->parent->size : n->size, Cat_Folder);
         };
+        const bool showSizes = !IsBrowse();
         ImGui::PushID(n);
-        if (sizesFirst) sizeCells();
+        if (sizesFirst && showSizes) sizeCells();
         ImGui::TableNextColumn();
         // The folder column scrolls horizontally on its own (sizes stay pinned): shift its content left.
         if (depth == 0)
@@ -545,6 +570,7 @@ namespace gex
             ImGui::SetCursorPos(ImVec2(cellLocal.x + (depth + 1) * indent + 2.0f, cellLocal.y));
         }
 
+        if (open && shallow) ShallowRefresh(n);   // expanded for the first time: list it (shown next frame)
         if (clicked) Navigate(n);
         if (hovered && ImGui::IsMouseReleased(ImGuiMouseButton_Right)) rightClicked = true;
         if (rightClicked) OpenItemMenu({ m_tree->FullPath(n) }, shell::IsShiftDown());
@@ -569,7 +595,7 @@ namespace gex
                     m_treeScrollX = std::max(0.0f, left - fs * 1.5f);
             }
         }
-        if (!sizesFirst) sizeCells();
+        if (!sizesFirst && showSizes) sizeCells();
         ImGui::PopID();
 
         if (open)
@@ -588,7 +614,8 @@ namespace gex
     void App::DrawFolderTree()
     {
         if (!m_tree) return;
-        ImGui::TextColored(Hex(0xFFC857), "%s", IL(ICON_FOLDER, "Folders by size").c_str());
+        const bool browse = IsBrowse();
+        ImGui::TextColored(Hex(0xFFC857), "%s", IL(ICON_FOLDER, browse ? "Folders" : "Folders by size").c_str());
         ImGui::SetItemTooltip("Long names: use the scrollbar under the folder names or Shift + mouse wheel. You can also drag the right edge of this pane to widen it.");
         ImGui::SameLine(ImGui::GetContentRegionAvail().x + ImGui::GetCursorPosX() - ImGui::CalcTextSize("View").x - ImGui::GetStyle().FramePadding.x * 2);
         if (ImGui::SmallButton("View")) ImGui::OpenPopup("##treeview");
@@ -598,10 +625,13 @@ namespace gex
             ImGui::TextDisabled("Tree style");
             if (ImGui::RadioButton("Classic lines  [+] / [-]", m_set.treeStyle == 0)) { m_set.treeStyle = 0; dirty = true; }
             if (ImGui::RadioButton("Arrows", m_set.treeStyle == 1)) { m_set.treeStyle = 1; dirty = true; }
-            ImGui::Separator();
-            ImGui::TextDisabled("Columns");
-            if (ImGui::RadioButton("Names first, sizes pinned on the right", !m_set.treeSizesFirst)) { m_set.treeSizesFirst = false; dirty = true; }
-            if (ImGui::RadioButton("Sizes on the left", m_set.treeSizesFirst)) { m_set.treeSizesFirst = true; dirty = true; }
+            if (!browse)
+            {
+                ImGui::Separator();
+                ImGui::TextDisabled("Columns");
+                if (ImGui::RadioButton("Names first, sizes pinned on the right", !m_set.treeSizesFirst)) { m_set.treeSizesFirst = false; dirty = true; }
+                if (ImGui::RadioButton("Sizes on the left", m_set.treeSizesFirst)) { m_set.treeSizesFirst = true; dirty = true; }
+            }
             ImGui::Separator();
             if (ImGui::MenuItem("Collapse all")) { m_treeOpen.clear(); m_treeOpen.insert(m_tree->root); }
             if (dirty) SaveSettings();
@@ -612,7 +642,7 @@ namespace gex
         const ImGuiStyle& st = ImGui::GetStyle();
         ImGuiIO& io = ImGui::GetIO();
         const float sizeW = 70 * m_uiScale, pctW = 56 * m_uiScale;
-        const bool sizesFirst = m_set.treeSizesFirst;
+        const bool sizesFirst = m_set.treeSizesFirst && !browse;
         const float contentW = m_treeNameWidth + ImGui::GetFontSize();
         const float maxScroll = std::max(0.0f, contentW - m_treeColW);
         m_treeScrollX = std::clamp(m_treeScrollX, 0.0f, maxScroll);
@@ -620,10 +650,12 @@ namespace gex
         const float barH = std::floor(st.ScrollbarSize * 0.85f);
         m_treeNameWidthNext = 0.0f;
         if (m_treeOpen.empty()) m_treeOpen.insert(m_tree->root);
-        if (ImGui::BeginTable(sizesFirst ? "##tree" : "##tree2", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_BordersInnerV,
+        if (ImGui::BeginTable(browse ? "##treeb" : sizesFirst ? "##tree" : "##tree2", browse ? 1 : 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_BordersInnerV,
                               ImVec2(0, needBar ? -(barH + st.ItemSpacing.y) : 0.0f)))
         {
-            if (sizesFirst)
+            if (browse)
+                ImGui::TableSetupColumn("Folder", ImGuiTableColumnFlags_WidthStretch | ImGuiTableColumnFlags_IndentEnable);
+            else if (sizesFirst)
             {
                 // indentation must be enabled on the tree column explicitly when it is not the first one
                 ImGui::TableSetupColumn("Size", ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_IndentDisable, sizeW);
@@ -694,11 +726,12 @@ namespace gex
             if (open) m_activeTab = idx;
             return open;
         };
-        if (tab(Tab_Explorer, ICON_FOLDER, "Explorer", "###explorer")) { DrawExplorerTab(); ImGui::EndTabItem(); }
-        if (tab(Tab_Treemap, ICON_TILES, "Treemap", "###treemap")) { DrawTreemapTab(); ImGui::EndTabItem(); }
-        if (tab(Tab_Top, ICON_LIST, "Largest", "###top")) { DrawTopTab(); ImGui::EndTabItem(); }
-        if (tab(Tab_Types, ICON_PIE, "File types", "###types")) { DrawTypesTab(); ImGui::EndTabItem(); }
-        if (tab(Tab_Recent, ICON_HISTORY, "Recent changes", "###recent")) { DrawRecentTab(); ImGui::EndTabItem(); }
+        if (tab(Tab_Explorer, ICON_FOLDER, "Folders", "###explorer")) { DrawExplorerTab(); ImGui::EndTabItem(); }
+        // optional tabs (Settings > Analyzer): a hidden tab does no work at all
+        if (m_set.tabTreemap && tab(Tab_Treemap, ICON_TILES, "Treemap", "###treemap")) { DrawTreemapTab(); ImGui::EndTabItem(); }
+        if (m_set.tabLargest && tab(Tab_Top, ICON_LIST, "Largest", "###top")) { DrawTopTab(); ImGui::EndTabItem(); }
+        if (m_set.tabTypes && tab(Tab_Types, ICON_PIE, "File types", "###types")) { DrawTypesTab(); ImGui::EndTabItem(); }
+        if (m_set.tabRecent && tab(Tab_Recent, ICON_HISTORY, "Recent changes", "###recent")) { DrawRecentTab(); ImGui::EndTabItem(); }
         m_requestTab = -1;
         ImGui::EndTabBar();
     }
@@ -719,12 +752,16 @@ namespace gex
                 m_topScopeCur = true; m_topMode = 0; m_requestTab = Tab_Top;
             }
         }
-        ImGui::SameLine(ImGui::GetContentRegionAvail().x + ImGui::GetCursorPosX() - 120 * m_uiScale);
-        if (ImGui::Checkbox("Treemap", &m_set.treemapInExplorer)) SaveSettings();
+        if (m_set.tabTreemap)
+        {
+            ImGui::SameLine(ImGui::GetContentRegionAvail().x + ImGui::GetCursorPosX() - 120 * m_uiScale);
+            if (ImGui::Checkbox("Treemap", &m_set.treemapInExplorer)) SaveSettings();
+        }
 
         const ImVec2 avail = ImGui::GetContentRegionAvail();
         const float splitterH = 6.0f * m_uiScale;
-        const float listH = m_set.treemapInExplorer ? std::max(80.0f, (avail.y - splitterH) * (1.0f - m_set.treemapSplit)) : 0.0f;
+        const bool showTreemap = m_set.treemapInExplorer && m_set.tabTreemap;
+        const float listH = showTreemap ? std::max(80.0f, (avail.y - splitterH) * (1.0f - m_set.treemapSplit)) : 0.0f;
 
         const std::string filterLower = ToLowerAscii(m_filter);
         uint64_t key = Mix(Mix(Mix((uint64_t)(uintptr_t)m_cur, HashStr(filterLower.c_str())), m_set.showHidden), m_set.showSystem);
@@ -736,7 +773,7 @@ namespace gex
                 if (PassesFilter(c) && ContainsNoCase(c->name, filterLower)) rows.push_back(c);
         }, ImVec2(0, listH), cur->size, 1);
 
-        if (m_set.treemapInExplorer)
+        if (showTreemap)
         {
             ImGui::InvisibleButton("##split", ImVec2(avail.x, splitterH));
             if (ImGui::IsItemHovered() || ImGui::IsItemActive()) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
@@ -748,6 +785,100 @@ namespace gex
                 ImGui::IsItemHovered() ? IM_COL32(176, 107, 255, 255) : IM_COL32(60, 66, 90, 255), 2.0f);
             DrawTreemapView(m_tmExplorer, "##tmexp", m_cur, ImGui::GetContentRegionAvail(), true);
         }
+    }
+
+    // ===================================================================== Explorer mode (clean, instant browsing)
+    void App::DrawBrowseView()
+    {
+        if (!m_tree || !m_cur)
+        {
+            ImGui::TextDisabled("This folder is not available.");
+            if (ImGui::Button(IL(ICON_HOME, "Go to your home folder").c_str())) BrowseTo(shell::KnownFolder(shell::Folder_Home));
+            return;
+        }
+        ImGui::TextColored(Hex(0xFFC857), "%s", m_cur->name.c_str());
+        ImGui::SameLine();
+        size_t dirs = 0, files = 0;
+        for (Node* c : m_cur->children) { if (!PassesFilter(c)) continue; if (c->IsDir()) ++dirs; else ++files; }
+        ImGui::TextDisabled("%s folders, %s files", FormatCount(dirs).c_str(), FormatCount(files).c_str());
+        if (m_cur->flags & NF_Error) { ImGui::SameLine(); ImGui::TextColored(Hex(0xFF8A8A), "(access denied)"); }
+        if (m_set.analyzerMode)
+        {
+            const std::string label = IL(ICON_PIE, "Analyze this folder");
+            ImGui::SameLine(ImGui::GetContentRegionAvail().x + ImGui::GetCursorPosX() - ImGui::CalcTextSize(label.c_str()).x - ImGui::GetStyle().FramePadding.x * 2);
+            // switches to the Analyzer: stop drawing this view right away (its tree is no longer active)
+            if (ImGui::SmallButton(label.c_str())) { StartScan(m_tree->FullPath(m_cur)); return; }
+            ImGui::SetItemTooltip("Scan this folder with everything in it and open the Analyzer (sizes, treemap...)");
+        }
+        const std::string filterLower = ToLowerAscii(m_filter);
+        const uint64_t key = Mix(Mix(Mix(Mix((uint64_t)(uintptr_t)m_cur, HashStr(filterLower.c_str())), m_set.showHidden), m_set.showSystem), 0xB0);
+        Node* cur = m_cur;
+        DrawNodeList("##browse", m_explorerList, List_Browse, key, [&](std::vector<Node*>& rows)
+        {
+            rows.reserve(cur->children.size());
+            for (Node* c : cur->children)
+                if (PassesFilter(c) && ContainsNoCase(c->name, filterLower)) rows.push_back(c);
+        }, ImVec2(0, 0), cur->size, 0);
+    }
+
+    void App::DrawQuickAccess()
+    {
+        struct Place { const char* label; shell::KnownFolderId id; };
+        static const Place kPlaces[] = {
+            { "Home", shell::Folder_Home }, { "Desktop", shell::Folder_Desktop }, { "Downloads", shell::Folder_Downloads },
+            { "Documents", shell::Folder_Documents }, { "Pictures", shell::Folder_Pictures }, { "Music", shell::Folder_Music },
+            { "Videos", shell::Folder_Videos } };
+        static std::vector<std::wstring> paths;
+        if (paths.empty()) for (const Place& p : kPlaces) paths.push_back(shell::KnownFolder(p.id));
+        const std::wstring cur = (m_tree && m_cur) ? m_tree->FullPath(m_cur) : std::wstring();
+        const float fs = ImGui::GetFontSize();
+        if (ImGui::CollapsingHeader("Quick access", ImGuiTreeNodeFlags_DefaultOpen))
+        {
+            for (size_t i = 0; i < paths.size(); ++i)
+            {
+                if (paths[i].empty()) continue;
+                ImGui::PushID((int)i);
+                const ImVec2 rowStart = ImGui::GetCursorPos();
+                if (ImGui::Selectable("##qa", PathEquals(cur, paths[i]), 0, ImVec2(0, fs))) BrowseTo(paths[i]);
+                ImGui::SetItemTooltip("%s", ToUtf8(paths[i]).c_str());
+                ImGui::SetCursorPos(ImVec2(rowStart.x + 4, rowStart.y));
+                if (ImTextureID tex = icons::ForFolder()) { ImGui::Image(tex, ImVec2(fs, fs)); ImGui::SameLine(0, 6); }
+                ImGui::TextUnformatted(kPlaces[i].label);
+                ImGui::PopID();
+            }
+        }
+        if (ImGui::CollapsingHeader("This PC", ImGuiTreeNodeFlags_DefaultOpen))
+        {
+            for (size_t i = 0; i < m_drives.size(); ++i)
+            {
+                const auto& d = m_drives[i];
+                if (!d.ready) continue;
+                ImGui::PushID((int)(100 + i));
+                const ImVec2 rowStart = ImGui::GetCursorPos();
+                const bool onDrive = m_tree && PathEquals(m_tree->rootPath, d.root);
+                if (ImGui::Selectable("##drv", onDrive && cur.size() <= 3, 0, ImVec2(0, fs))) BrowseTo(d.root);
+                ImGui::SetItemTooltip("%s\n%s free of %s", d.label.c_str(), FormatSize(d.free).c_str(), FormatSize(d.total).c_str());
+                const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+                ImGui::SetCursorPos(ImVec2(rowStart.x + 4, rowStart.y));
+                if (ImTextureID tex = icons::ForDrive(d.root)) { ImGui::Image(tex, ImVec2(fs, fs)); ImGui::SameLine(0, 6); }
+                ImGui::TextUnformatted(d.label.c_str());
+                // small usage bar on the right
+                if (d.total > 0)
+                {
+                    const float used = 1.0f - (float)((double)d.free / (double)d.total);
+                    const float bw = 54.0f * m_uiScale, bx = b.x - bw - 4, by = (a.y + b.y) * 0.5f - 3;
+                    if (bx > ImGui::GetItemRectMax().x + 6)
+                    {
+                        ImDrawList* dl = ImGui::GetWindowDrawList();
+                        dl->AddRectFilled(ImVec2(bx, by), ImVec2(bx + bw, by + 6), IM_COL32(20, 22, 32, 255), 3);
+                        const ImU32 col = used > 0.9f ? IM_COL32(255, 92, 92, 255) : used > 0.75f ? IM_COL32(255, 200, 87, 255) : IM_COL32(61, 220, 151, 255);
+                        dl->AddRectFilled(ImVec2(bx, by), ImVec2(bx + bw * used, by + 6), col, 3);
+                    }
+                }
+                ImGui::PopID();
+            }
+        }
+        ImGui::Separator();
     }
 
     // ===================================================================== treemap

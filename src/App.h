@@ -58,6 +58,11 @@ namespace gex
         bool  consoleEnabled = false;     // Explorer mode: built-in command line available (Ctrl+`)
         bool  consoleVisible = true;      // ...and currently shown under the file list
         float consoleSplit = 0.32f;       // fraction of the Explorer view used by the command line
+        bool  dualEnabled = false;        // Explorer mode: side-by-side panes available (Commander style)
+        bool  dualVisible = true;         // ...and currently shown
+        float paneSplit = 0.5f;
+        std::wstring otherPanePath;       // folder of the pane that was not active
+        int   activePane = 0;             // 0 = left, 1 = right
         // desktop integration
         bool  trayIcon = true;
         bool  closeToTray = true;
@@ -167,6 +172,32 @@ namespace gex
         void ApplySystemSettings();
         bool PasteClipboardAsFile(Node* dir, uint32_t kind);
 
+        // ---- side-by-side panes (Explorer mode, optional). The active pane lives in the normal
+        // members (m_tree, m_cur, selection...); the other one is kept in m_pane and swapped in to draw it.
+        struct PaneState
+        {
+            std::unique_ptr<FileTree> tree;
+            Node* cur = nullptr;
+            Node* reveal = nullptr;
+            std::vector<std::wstring> back, fwd;
+            std::vector<Node*> sel;
+            std::unordered_set<const Node*> selSet;
+            ListState list;
+            char filter[256] = {};
+            std::unique_ptr<Watcher> watcher;
+            std::unordered_set<const Node*> treeOpen;
+        };
+        bool DualActive() const { return IsBrowse() && m_set.dualEnabled && m_set.dualVisible; }
+        void SwapPane();
+        void InitOtherPane();
+        void ReleaseOtherPane();
+        std::wstring PanePath(int index) const;
+        void DrawPaneHeader(int index);
+        void DrawPane(int index, ImVec2 size);
+        void DrawFolderContents(ImVec2 size, int paneIndex);
+        void RefreshBothPanes();
+        void RequestTransfer(bool move);
+
         // ---- built-in command line (Explorer mode, optional)
         void DrawConsole(ImVec2 size);
         void PollConsole();
@@ -244,7 +275,7 @@ namespace gex
 
         // ---- drop targets (rebuilt every frame from what is visible)
         enum DropKind { Drop_Folder, Drop_Analyze, Drop_Treemap };
-        struct DropZone { ImVec2 min, max; Node* dir; int kind; Treemap* tm; };
+        struct DropZone { ImVec2 min, max; Node* dir; int kind; Treemap* tm; FileTree* tree; };   // tree: the pane's tree
         void AddDropZone(ImVec2 a, ImVec2 b, Node* dir, int kind, Treemap* tm = nullptr);
         bool ResolveDrop(const std::vector<std::wstring>& paths, ImVec2 p, uint32_t keys, uint32_t allowed,
                          uint32_t& effect, Node*& dir, int& kind, const DropZone*& zone);
@@ -280,7 +311,7 @@ namespace gex
         std::unique_ptr<FileTree> m_tree;            // tree of the active mode
         std::unique_ptr<FileTree> m_stash;           // tree of the other mode, kept while switching
         int                       m_mode = Mode_Explorer;
-        Watcher                   m_folderWatcher;   // Explorer mode: the open folder
+        std::unique_ptr<Watcher>  m_folderWatcher;   // Explorer mode: the open folder (one per pane)
         bool                      m_startHidden = false;
         bool                      m_startAnalyze = false;
         bool                      m_showSettings = false;
@@ -288,6 +319,19 @@ namespace gex
         double                    m_hotkeyRetryAt = 0.0;
         int                       m_hotkeyRetries = 0;
         bool                      m_startWithWindows = false;
+
+        // side-by-side panes
+        PaneState                 m_pane;               // the inactive pane
+        int                       m_activePane = 0;     // 0 = left, 1 = right
+        bool                      m_paneSwitchReq = false, m_swapSidesReq = false;
+        int                       m_focusPaneReq = -1;
+        bool                      m_listKeysAllowed = true;   // false while the inactive pane is drawn
+        bool                      m_focusListReq = false;     // give keyboard focus to the active pane's list
+        bool                      m_drawingPane = false;
+        std::wstring              m_analyzeReq;               // "Analyze this folder", run after the frame's views
+        std::vector<std::wstring> m_xferPaths;          // F5 / F6 dialog
+        char                      m_xferDest[2048] = {};
+        bool                      m_xferMove = false, m_openXfer = false;
 
         // built-in command line
         ConsoleLog                m_con;

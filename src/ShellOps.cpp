@@ -135,6 +135,14 @@ namespace gex::shell
         return (INT_PTR)r > 32;
     }
 
+    bool EditItem(const std::wstring& path)
+    {
+        const std::wstring dir = ParentPath(path);
+        if ((INT_PTR)::ShellExecuteW(g_hwnd, L"edit", path.c_str(), nullptr, dir.c_str(), SW_SHOWNORMAL) > 32) return true;
+        const std::wstring arg = L"\"" + path + L"\"";
+        return (INT_PTR)::ShellExecuteW(g_hwnd, nullptr, L"notepad.exe", arg.c_str(), dir.c_str(), SW_SHOWNORMAL) > 32;
+    }
+
     bool OpenWith(const std::wstring& path)
     {
         OPENASINFO info{};

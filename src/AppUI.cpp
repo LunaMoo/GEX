@@ -174,6 +174,12 @@ namespace gex
             dirty |= ImGui::MenuItem("Treemap below the file list", nullptr, &m_set.treemapInExplorer);
             if (ImGui::MenuItem("Treemap labels", nullptr, &m_set.treemapLabels)) { m_tmMain.showLabels = m_tmExplorer.showLabels = m_set.treemapLabels; m_tmMain.Invalidate(); m_tmExplorer.Invalidate(); dirty = true; }
             if (ImGui::MenuItem("Treemap cushion shading", nullptr, &m_set.treemapCushion)) { m_tmMain.cushion = m_tmExplorer.cushion = m_set.treemapCushion; dirty = true; }
+            if (IsBrowse() && m_set.dualEnabled)
+            {
+                ImGui::Separator();
+                dirty |= ImGui::MenuItem("Side by side", "Ctrl+Shift+D", &m_set.dualVisible);
+                if (ImGui::MenuItem("Swap sides", "Ctrl+U", false, m_set.dualVisible)) m_swapSidesReq = true;
+            }
             ImGui::Separator();
             dirty |= ImGui::MenuItem("Right click opens the Windows menu", nullptr, &m_set.nativeMenuByDefault);
             ImGui::Separator();
@@ -249,6 +255,15 @@ namespace gex
             if (ImGui::Button(g_haveIconFont ? ICON_TERMINAL "##console" : ">_##console")) ShowConsole(!on);
             if (on) ImGui::PopStyleColor();
             ImGui::SetItemTooltip("Command line (Ctrl+`)");
+        }
+        if (IsBrowse() && m_set.dualEnabled)
+        {
+            ImGui::SameLine(0, 4);
+            const bool on = m_set.dualVisible;
+            if (on) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+            if (ImGui::Button(g_haveIconFont ? ICON_TWO_PANES "##dual" : "||##dual")) { m_set.dualVisible = !on; SaveSettings(); }
+            if (on) ImGui::PopStyleColor();
+            ImGui::SetItemTooltip("Side by side (Ctrl+Shift+D)\nTab switches side, F5 copy, F6 move, F7 new folder, F8 delete");
         }
         ImGui::SameLine();
 
@@ -795,6 +810,39 @@ namespace gex
             ImGui::EndPopup();
         }
 
+        // ---- side by side: copy / move to the other side (F5 / F6)
+        if (m_openXfer) { ImGui::OpenPopup("Copy###xfer"); m_openXfer = false; }
+        ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+        if (ImGui::BeginPopupModal("Copy###xfer", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+        {
+            const size_t n = m_xferPaths.size();
+            if (n == 1) ImGui::Text("%s \"%s\" to:", m_xferMove ? "Move" : "Copy", ToUtf8(FileNameOf(m_xferPaths[0])).c_str());
+            else ImGui::Text("%s %s items to:", m_xferMove ? "Move" : "Copy", FormatCount(n).c_str());
+            if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+            ImGui::SetNextItemWidth(560 * m_uiScale);
+            bool ok = ImGui::InputText("##dest", m_xferDest, sizeof(m_xferDest), ImGuiInputTextFlags_EnterReturnsTrue);
+            ImGui::Checkbox("Move instead of copy (F6)", &m_xferMove);
+            if (ImGui::Button(m_xferMove ? "Move" : "Copy", ImVec2(120 * m_uiScale, 0))) ok = true;
+            ImGui::SameLine();
+            if (ImGui::Button("Cancel", ImVec2(120 * m_uiScale, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+            if (ok)
+            {
+                const std::wstring dest = NormalizeDirPath(ToWide(m_xferDest));
+                bool into = false;
+                for (const auto& p : m_xferPaths) if (PathEquals(p, dest) || PathStartsWith(dest, p)) into = true;
+                if (into) { m_errorText = "Cannot copy or move a folder into itself."; m_openError = true; }
+                else if (!dest.empty() && shell::CopyOrMoveItems(m_xferPaths, dest, m_xferMove))   // shows Windows' progress / conflict dialogs
+                {
+                    if (m_xferMove) AfterExternalChange(m_xferPaths);
+                    RefreshBothPanes();
+                    ScheduleRefresh(dest, 1.5);
+                }
+                m_xferPaths.clear();
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::EndPopup();
+        }
+
         // ---- rename
         if (m_openRename) { ImGui::OpenPopup("Rename###ren"); m_openRename = false; }
         ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
@@ -917,6 +965,10 @@ namespace gex
                 { "Ctrl+F5", "Rescan everything" }, { "Ctrl+F", "Filter current folder" }, { "Ctrl+L, F4, Alt+D", "Type a path" },
                 { "Win+Shift+E (anywhere)", "Open GEX (change it in Settings)" }, { "Ctrl+M", "Switch Explorer / Analyzer mode" },
                 { "Ctrl+,", "Settings" }, { "Ctrl+`", "Show / hide the command line (Explorer mode)" }, { "Ctrl+V with a picture or text", "Paste it as a .png / .txt file" },
+                { "Ctrl+Shift+D", "Side by side on / off (turn it on in Settings first)" },
+                { "Side by side: Tab", "Switch side (Ctrl+U swaps the sides)" },
+                { "Side by side: F5 / F6", "Copy / move the selection to the other side" },
+                { "Side by side: F3 / F4", "Open / edit" }, { "Side by side: F7 / F8", "New folder / delete (Ctrl+R refreshes)" },
                 { "Ctrl+1 ... Ctrl+5", "Switch Analyzer tabs" }, { "Drag a name", "Drop the files into Explorer / other apps" },
                 { "Drag elsewhere in a list", "Box select (hold Ctrl to add to the selection)" },
             };
@@ -958,6 +1010,7 @@ namespace gex
             dirty |= changed;
             return changed;
         };
+        if (ImGui::IsWindowAppearing()) m_startWithWindows = sys::StartsWithWindows();   // may have changed from the tray menu
         ImGui::TextDisabled("Turned-off features are not loaded at all: they use no memory and no CPU.");
         if (ImGui::BeginTabBar("##settabs"))
         {
@@ -979,6 +1032,8 @@ namespace gex
                     sys::SetStartWithWindows(startup);
                     m_startWithWindows = sys::StartsWithWindows();
                 }
+                ImGui::SetItemTooltip("GEX starts hidden in the tray when you sign in, so the shortcut below opens it instantly.\n"
+                                      "Also in the tray icon's right-click menu.");
                 ImGui::EndDisabled();
 
                 // global shortcut
@@ -1033,6 +1088,11 @@ namespace gex
                 if (check("Command line under the file list (Ctrl+`)", &m_set.consoleEnabled,
                           "Type cmd commands in the open folder and see the output of the programs you run from GEX") && m_set.consoleEnabled)
                     ShowConsole(true);
+                if (check("Side-by-side panes, Commander style (Ctrl+Shift+D)", &m_set.dualEnabled,
+                          "Two folders next to each other like Norton / Total Commander.\n"
+                          "Tab switches side, F5 copies and F6 moves to the other side, F7 new folder, F8 delete,\n"
+                          "F3 open, F4 edit, Ctrl+U swaps the sides, Ctrl+R refreshes both.") && m_set.dualEnabled)
+                    m_set.dualVisible = true;
                 if (check("Calculate folder sizes in the background", &m_set.folderSizes,
                           "Scans each sub folder of the open folder in the background. Can keep a hard drive busy in big folders.") && m_tree && m_cur && IsBrowse())
                     EnterFolder(m_cur);

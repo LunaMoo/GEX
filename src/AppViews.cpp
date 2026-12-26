@@ -192,6 +192,7 @@ namespace gex
         }
 
         ImGui::PushID(id);
+        if (m_focusListReq && m_drawingPane && m_listKeysAllowed) { ImGui::SetNextWindowFocus(); m_focusListReq = false; }
         ImGui::BeginChild("##wrap", size, ImGuiChildFlags_None, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
         const ImGuiTableFlags tflags = ImGuiTableFlags_Resizable | ImGuiTableFlags_Reorderable | ImGuiTableFlags_Hideable |
             ImGuiTableFlags_Sortable | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_BordersInnerV |
@@ -790,40 +791,34 @@ namespace gex
     // ===================================================================== Explorer mode (clean, instant browsing)
     void App::DrawBrowseView()
     {
-        if (!m_tree || !m_cur)
-        {
-            ImGui::TextDisabled("This folder is not available.");
-            if (ImGui::Button(IL(ICON_HOME, "Go to your home folder").c_str())) BrowseTo(shell::KnownFolder(shell::Folder_Home));
-            return;
-        }
-        ImGui::TextColored(Hex(0xFFC857), "%s", m_cur->name.c_str());
-        ImGui::SameLine();
-        size_t dirs = 0, files = 0;
-        for (Node* c : m_cur->children) { if (!PassesFilter(c)) continue; if (c->IsDir()) ++dirs; else ++files; }
-        ImGui::TextDisabled("%s folders, %s files", FormatCount(dirs).c_str(), FormatCount(files).c_str());
-        if (m_cur->flags & NF_Error) { ImGui::SameLine(); ImGui::TextColored(Hex(0xFF8A8A), "(access denied)"); }
-        if (m_set.analyzerMode)
-        {
-            const std::string label = IL(ICON_PIE, "Analyze this folder");
-            ImGui::SameLine(ImGui::GetContentRegionAvail().x + ImGui::GetCursorPosX() - ImGui::CalcTextSize(label.c_str()).x - ImGui::GetStyle().FramePadding.x * 2);
-            // switches to the Analyzer: stop drawing this view right away (its tree is no longer active)
-            if (ImGui::SmallButton(label.c_str())) { StartScan(m_tree->FullPath(m_cur)); return; }
-            ImGui::SetItemTooltip("Scan this folder with everything in it and open the Analyzer (sizes, treemap...)");
-        }
-        const std::string filterLower = ToLowerAscii(m_filter);
-        const uint64_t key = Mix(Mix(Mix(Mix((uint64_t)(uintptr_t)m_cur, HashStr(filterLower.c_str())), m_set.showHidden), m_set.showSystem), 0xB0);
-        Node* cur = m_cur;
-        // optional command line under the list, with a draggable splitter
+        // optional command line under the list(s), with a draggable splitter
         const bool console = m_set.consoleEnabled && m_set.consoleVisible;
         const ImVec2 avail = ImGui::GetContentRegionAvail();
         const float splitterH = 6.0f * m_uiScale;
         const float consoleH = console ? std::clamp(avail.y * m_set.consoleSplit, 90.0f * m_uiScale, std::max(90.0f * m_uiScale, avail.y - 120.0f * m_uiScale)) : 0.0f;
-        DrawNodeList("##browse", m_explorerList, List_Browse, key, [&](std::vector<Node*>& rows)
+        const float listH = console ? avail.y - consoleH - splitterH : 0.0f;
+
+        if (DualActive() && m_pane.tree)
         {
-            rows.reserve(cur->children.size());
-            for (Node* c : cur->children)
-                if (PassesFilter(c) && ContainsNoCase(c->name, filterLower)) rows.push_back(c);
-        }, ImVec2(0, console ? avail.y - consoleH - splitterH : 0.0f), cur->size, 0);
+            const float gap = 6.0f * m_uiScale;
+            const float w0 = std::floor(std::clamp(avail.x * m_set.paneSplit, 120.0f * m_uiScale, std::max(120.0f * m_uiScale, avail.x - 120.0f * m_uiScale - gap)));
+            DrawPane(0, ImVec2(w0, listH));
+            ImGui::SameLine(0, 0);
+            ImGui::InvisibleButton("##panesplit", ImVec2(gap, listH > 0 ? listH : ImGui::GetContentRegionAvail().y));
+            if (ImGui::IsItemHovered() || ImGui::IsItemActive()) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+            if (ImGui::IsItemActive()) m_set.paneSplit = std::clamp(m_set.paneSplit + ImGui::GetIO().MouseDelta.x / std::max(1.0f, avail.x), 0.15f, 0.85f);
+            if (ImGui::IsItemDeactivated()) SaveSettings();
+            if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) { m_set.paneSplit = 0.5f; SaveSettings(); }
+            {
+                const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+                ImGui::GetWindowDrawList()->AddLine(ImVec2((a.x + b.x) * 0.5f, a.y), ImVec2((a.x + b.x) * 0.5f, b.y),
+                    ImGui::IsItemHovered() || ImGui::IsItemActive() ? IM_COL32(176, 107, 255, 255) : IM_COL32(60, 66, 90, 255), 2.0f);
+            }
+            ImGui::SameLine(0, 0);
+            DrawPane(1, ImVec2(0, listH));
+        }
+        else DrawFolderContents(ImVec2(0, listH), -1);
+
         if (!console) return;
         ImGui::InvisibleButton("##consplit", ImVec2(avail.x, splitterH));
         if (ImGui::IsItemHovered() || ImGui::IsItemActive()) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
@@ -834,6 +829,114 @@ namespace gex
         ImGui::GetWindowDrawList()->AddLine(ImVec2(sa.x, (sa.y + sb.y) * 0.5f), ImVec2(sb.x, (sa.y + sb.y) * 0.5f),
             ImGui::IsItemHovered() ? IM_COL32(176, 107, 255, 255) : IM_COL32(60, 66, 90, 255), 2.0f);
         DrawConsole(ImVec2(0, 0));
+    }
+
+    // One side of the Commander view. The inactive side is swapped into the normal members while it is
+    // drawn, so every list feature works the same on both sides; clicking it makes it the active one.
+    void App::DrawPane(int index, ImVec2 size)
+    {
+        const bool swapped = index != m_activePane;
+        if (swapped) SwapPane();
+        m_listKeysAllowed = !swapped;
+        m_drawingPane = true;
+        const bool active = !swapped;
+        ImGui::PushStyleColor(ImGuiCol_Border, active ? ImVec4(0.69f, 0.42f, 1.0f, 0.9f) : ImGui::GetStyleColorVec4(ImGuiCol_Border));
+        ImGui::BeginChild(index == 0 ? "##paneL" : "##paneR", size, ImGuiChildFlags_Borders);
+        ImGui::PopStyleColor();
+        DrawPaneHeader(index);
+        DrawFolderContents(ImVec2(0, 0), index);
+        // any click inside this side makes it the active one (keeps whatever the click did)
+        const bool clicked = ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
+            (ImGui::IsMouseClicked(ImGuiMouseButton_Left) || ImGui::IsMouseClicked(ImGuiMouseButton_Right) || ImGui::IsMouseClicked(ImGuiMouseButton_Middle));
+        ImGui::EndChild();
+        m_drawingPane = false;
+        m_listKeysAllowed = true;
+        if (swapped)
+        {
+            if (clicked) { m_activePane = index; m_syncTreeToCur = true; }
+            else SwapPane();
+        }
+    }
+
+    void App::DrawPaneHeader(int index)
+    {
+        const bool active = index == m_activePane;
+        ImGui::PushID(index);
+        // drive picker
+        const std::wstring root = m_tree ? m_tree->rootPath : std::wstring();
+        std::string driveLabel = ToUtf8(root.size() >= 2 && root[1] == L':' ? root.substr(0, 2) : root);
+        if (driveLabel.empty()) driveLabel = "?";
+        ImGui::SetNextItemWidth(ImGui::CalcTextSize("WW:").x + ImGui::GetFrameHeight() + ImGui::GetStyle().FramePadding.x * 2);
+        if (ImGui::BeginCombo("##drive", driveLabel.c_str(), ImGuiComboFlags_HeightLarge))
+        {
+            for (const auto& d : m_drives)
+            {
+                if (!d.ready) continue;
+                const std::string item = d.label + "##" + ToUtf8(d.root);
+                if (ImGui::Selectable(item.c_str(), PathEquals(root, d.root))) BrowseTo(d.root);
+                if (d.total > 0) ImGui::SetItemTooltip("%s free of %s", FormatSize(d.free).c_str(), FormatSize(d.total).c_str());
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::SameLine();
+        ImGui::BeginDisabled(!m_cur || !m_cur->parent);
+        if (ImGui::SmallButton("..")) GoUp();
+        ImGui::EndDisabled();
+        ImGui::SetItemTooltip("Up one level (Backspace)");
+        ImGui::SameLine();
+        const std::string path = (m_tree && m_cur) ? m_tree->FullPathUtf8(m_cur) : std::string();
+        ImGui::PushStyleColor(ImGuiCol_Text, active ? Hex(0xFFC857) : ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+        ImGui::TextUnformatted(path.c_str());
+        ImGui::PopStyleColor();
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", path.c_str());
+        // free space of this drive, right aligned
+        for (const auto& d : m_drives)
+            if (d.ready && d.total > 0 && PathEquals(root, d.root))
+            {
+                const std::string free = FormatSize(d.free) + " free";
+                const float x = ImGui::GetContentRegionMax().x - ImGui::CalcTextSize(free.c_str()).x;
+                ImGui::SameLine();
+                if (x > ImGui::GetCursorPosX()) ImGui::SetCursorPosX(x);
+                ImGui::TextDisabled("%s", free.c_str());
+                break;
+            }
+        ImGui::PopID();
+    }
+
+    void App::DrawFolderContents(ImVec2 size, int paneIndex)
+    {
+        if (!m_tree || !m_cur)
+        {
+            ImGui::TextDisabled("This folder is not available.");
+            if (ImGui::Button(IL(ICON_HOME, "Go to your home folder").c_str())) BrowseTo(shell::KnownFolder(shell::Folder_Home));
+            return;
+        }
+        if (paneIndex < 0) { ImGui::TextColored(Hex(0xFFC857), "%s", m_cur->name.c_str()); ImGui::SameLine(); }
+        size_t dirs = 0, files = 0;
+        for (Node* c : m_cur->children) { if (!PassesFilter(c)) continue; if (c->IsDir()) ++dirs; else ++files; }
+        ImGui::TextDisabled("%s folders, %s files", FormatCount(dirs).c_str(), FormatCount(files).c_str());
+        if (!m_sel.empty() && paneIndex >= 0)
+        {
+            ImGui::SameLine();
+            ImGui::TextDisabled("|  %s selected (%s)", FormatCount(m_sel.size()).c_str(), FormatSize(SelectionSize()).c_str());
+        }
+        if (m_cur->flags & NF_Error) { ImGui::SameLine(); ImGui::TextColored(Hex(0xFF8A8A), "(access denied)"); }
+        if (m_set.analyzerMode)
+        {
+            const std::string label = paneIndex < 0 ? IL(ICON_PIE, "Analyze this folder") : std::string(ICON_PIE);
+            ImGui::SameLine(ImGui::GetContentRegionAvail().x + ImGui::GetCursorPosX() - ImGui::CalcTextSize(label.c_str()).x - ImGui::GetStyle().FramePadding.x * 2);
+            if (ImGui::SmallButton(label.c_str())) m_analyzeReq = m_tree->FullPath(m_cur);   // runs after this frame's views
+            ImGui::SetItemTooltip("Scan this folder with everything in it and open the Analyzer (sizes, treemap...)");
+        }
+        const std::string filterLower = ToLowerAscii(m_filter);
+        const uint64_t key = Mix(Mix(Mix(Mix((uint64_t)(uintptr_t)m_cur, HashStr(filterLower.c_str())), m_set.showHidden), m_set.showSystem), 0xB0);
+        Node* cur = m_cur;
+        DrawNodeList("##browse", m_explorerList, List_Browse, key, [&](std::vector<Node*>& rows)
+        {
+            rows.reserve(cur->children.size());
+            for (Node* c : cur->children)
+                if (PassesFilter(c) && ContainsNoCase(c->name, filterLower)) rows.push_back(c);
+        }, size, cur->size, 0);
     }
 
     void App::DrawQuickAccess()

@@ -82,6 +82,7 @@ namespace gex::sys
         HMENU menu = ::CreatePopupMenu();
         ::AppendMenuW(menu, MF_STRING, 1, L"Open GEX");
         ::AppendMenuW(menu, MF_STRING, 2, L"Settings...");
+        ::AppendMenuW(menu, MF_STRING | (StartsWithWindows() ? MF_CHECKED : 0), 4, L"Start with Windows");
         ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         ::AppendMenuW(menu, MF_STRING, 3, L"Exit");
         ::SetMenuDefaultItem(menu, 1, FALSE);
@@ -94,6 +95,7 @@ namespace gex::sys
         if (cmd == 1 && g_events.onActivate) g_events.onActivate();
         if (cmd == 2 && g_events.onSettings) g_events.onSettings();
         if (cmd == 3 && g_events.onExit) g_events.onExit();
+        if (cmd == 4) SetStartWithWindows(!StartsWithWindows());
     }
 
     // ------------------------------------------------------------------ window

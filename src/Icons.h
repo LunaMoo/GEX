@@ -44,6 +44,7 @@
 #define ICON_EYE            "\xEE\xA2\x90"   // U+E890
 #define ICON_PULSE          "\xEE\xA7\x99"   // U+E9D9
 #define ICON_SAVE           "\xEE\x9D\x8E"   // U+E74E
+#define ICON_TWO_PANES      "\xEE\xA2\x9A"   // U+E89A
 #define ICON_CHECK          "\xEE\x9C\xBE"   // U+E73E
 
 #define ICON_RANGE_MIN 0xE700

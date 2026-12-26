@@ -21,6 +21,7 @@ namespace gex::shell
     // --- opening ---
     bool OpenItem(const std::wstring& path);                    // default verb (like double click in Explorer)
     bool OpenWith(const std::wstring& path);                    // "Open with..." dialog
+    bool EditItem(const std::wstring& path);                    // "edit" verb, falls back to Notepad
     bool ShowInExplorer(const std::vector<std::wstring>& paths); // open containing folder(s) and select items
     bool ExploreFolder(const std::wstring& dir);                 // open the folder itself in Explorer
     bool OpenTerminal(const std::wstring& dir);                  // Windows Terminal, falls back to cmd.exe

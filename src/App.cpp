@@ -32,6 +32,7 @@ namespace gex
         snprintf(m_liveExcludeBuf, sizeof(m_liveExcludeBuf), "%s", m_set.liveExclude.c_str());
         shell::RegisterDropTarget(this);
         m_folderWatcher.SetNotify([]() { shell::WakeUiThread(); });   // redraw as soon as the open folder changes
+        m_conRun.SetNotify([]() { shell::WakeUiThread(); });          // command line output arrives
         ApplySystemSettings();
 
         // starting mode
@@ -91,7 +92,7 @@ namespace gex
 
     bool App::NeedsSlowRefresh() const
     {
-        return m_watcher.IsRunning() || !m_scheduled.empty();
+        return m_watcher.IsRunning() || !m_scheduled.empty() || m_conRun.IsRunning();
     }
 
     // ===================================================================== settings
@@ -139,6 +140,9 @@ namespace gex
             else if (key == "recycleCard") b(m_set.recycleCard);
             else if (key == "pasteAsFile") b(m_set.pasteAsFile);
             else if (key == "renameAfterPaste") b(m_set.renameAfterPaste);
+            else if (key == "consoleEnabled") b(m_set.consoleEnabled);
+            else if (key == "consoleVisible") b(m_set.consoleVisible);
+            else if (key == "consoleSplit") m_set.consoleSplit = std::clamp((float)atof(val.c_str()), 0.1f, 0.8f);
             else if (key == "trayIcon") b(m_set.trayIcon);
             else if (key == "closeToTray") b(m_set.closeToTray);
             else if (key == "hotkeyMods") m_set.hotkeyMods = (uint32_t)strtoul(val.c_str(), nullptr, 10) & 0xF;
@@ -175,6 +179,7 @@ namespace gex
             m_set.explorerTree, m_set.explorerDriveBar);
         fprintf(f, "tabTreemap=%d\ntabLargest=%d\ntabTypes=%d\ntabRecent=%d\nrecycleCard=%d\npasteAsFile=%d\nrenameAfterPaste=%d\n",
             m_set.tabTreemap, m_set.tabLargest, m_set.tabTypes, m_set.tabRecent, m_set.recycleCard, m_set.pasteAsFile, m_set.renameAfterPaste);
+        fprintf(f, "consoleEnabled=%d\nconsoleVisible=%d\nconsoleSplit=%.3f\n", m_set.consoleEnabled, m_set.consoleVisible, m_set.consoleSplit);
         fprintf(f, "trayIcon=%d\ncloseToTray=%d\nhotkeyMods=%u\nhotkeyVk=%u\n", m_set.trayIcon, m_set.closeToTray,
             (unsigned)m_set.hotkeyMods, (unsigned)m_set.hotkeyVk);
         for (int i = 0; i < Cat_COUNT; ++i)
@@ -808,6 +813,7 @@ namespace gex
         PollScheduledRefresh();
         PollWatcher();
         PollFolderWatcher();
+        PollConsole();
         if (m_set.recycleCard) PollRecycleBin();
         PruneSelection();
         // the hotkey may still belong to a GEX that is closing (e.g. "Restart as administrator"): retry a few times
@@ -889,6 +895,8 @@ namespace gex
         if ((io.KeyAlt && ImGui::IsKeyPressed(ImGuiKey_LeftArrow)) || ImGui::IsMouseClicked(ImGuiMouseButton_Middle + 1)) GoBack();
         if ((io.KeyAlt && ImGui::IsKeyPressed(ImGuiKey_RightArrow)) || ImGui::IsMouseClicked(ImGuiMouseButton_Middle + 2)) GoForward();
         if (io.KeyAlt && ImGui::IsKeyPressed(ImGuiKey_UpArrow)) GoUp();
+        if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_GraveAccent) && IsBrowse() && m_set.consoleEnabled)
+            ShowConsole(!m_set.consoleVisible);
         if (text) return;
         if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_F)) m_focusFilter = true;
         if ((io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_L)) || ImGui::IsKeyPressed(ImGuiKey_F4) || (io.KeyAlt && ImGui::IsKeyPressed(ImGuiKey_D)))

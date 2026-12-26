@@ -813,12 +813,27 @@ namespace gex
         const std::string filterLower = ToLowerAscii(m_filter);
         const uint64_t key = Mix(Mix(Mix(Mix((uint64_t)(uintptr_t)m_cur, HashStr(filterLower.c_str())), m_set.showHidden), m_set.showSystem), 0xB0);
         Node* cur = m_cur;
+        // optional command line under the list, with a draggable splitter
+        const bool console = m_set.consoleEnabled && m_set.consoleVisible;
+        const ImVec2 avail = ImGui::GetContentRegionAvail();
+        const float splitterH = 6.0f * m_uiScale;
+        const float consoleH = console ? std::clamp(avail.y * m_set.consoleSplit, 90.0f * m_uiScale, std::max(90.0f * m_uiScale, avail.y - 120.0f * m_uiScale)) : 0.0f;
         DrawNodeList("##browse", m_explorerList, List_Browse, key, [&](std::vector<Node*>& rows)
         {
             rows.reserve(cur->children.size());
             for (Node* c : cur->children)
                 if (PassesFilter(c) && ContainsNoCase(c->name, filterLower)) rows.push_back(c);
-        }, ImVec2(0, 0), cur->size, 0);
+        }, ImVec2(0, console ? avail.y - consoleH - splitterH : 0.0f), cur->size, 0);
+        if (!console) return;
+        ImGui::InvisibleButton("##consplit", ImVec2(avail.x, splitterH));
+        if (ImGui::IsItemHovered() || ImGui::IsItemActive()) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
+        if (ImGui::IsItemActive())
+            m_set.consoleSplit = std::clamp(m_set.consoleSplit - ImGui::GetIO().MouseDelta.y / std::max(1.0f, avail.y), 0.1f, 0.8f);
+        if (ImGui::IsItemDeactivated()) SaveSettings();
+        const ImVec2 sa = ImGui::GetItemRectMin(), sb = ImGui::GetItemRectMax();
+        ImGui::GetWindowDrawList()->AddLine(ImVec2(sa.x, (sa.y + sb.y) * 0.5f), ImVec2(sb.x, (sa.y + sb.y) * 0.5f),
+            ImGui::IsItemHovered() ? IM_COL32(176, 107, 255, 255) : IM_COL32(60, 66, 90, 255), 2.0f);
+        DrawConsole(ImVec2(0, 0));
     }
 
     void App::DrawQuickAccess()

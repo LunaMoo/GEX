@@ -94,6 +94,9 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="src\App.cpp" />
+    <ClCompile Include="src\AppConsole.cpp" />
+    <ClCompile Include="src\ConsoleLog.cpp" />
+    <ClCompile Include="src\ConsoleRunner.cpp" />
     <ClCompile Include="src\AppUI.cpp" />
     <ClCompile Include="src\AppViews.cpp" />
     <ClCompile Include="src\FileTree.cpp" />
@@ -128,6 +131,8 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="src\App.h" />
+    <ClInclude Include="src\ConsoleLog.h" />
+    <ClInclude Include="src\ConsoleRunner.h" />
     <ClInclude Include="src\FileTree.h" />
     <ClInclude Include="src\FileTypes.h" />
     <ClInclude Include="src\IconCache.h" />

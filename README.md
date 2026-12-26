@@ -37,6 +37,13 @@ GEX has two modes; switch with the buttons in the menu bar or **Ctrl+M**, and tu
   Only one GEX runs: starting it again just brings it to the front.
 - **Paste pictures and text as files**: Ctrl+V in a folder when the clipboard holds a picture (screenshot, copied
   image) saves it as a lossless `.png`; copied text becomes a `.txt`. Type a name right away, like a new folder.
+- **Built-in command line** (optional, *Settings > Explorer mode*, then **Ctrl+`** or the toolbar button): a panel
+  under the file list where you type `cmd` commands for the open folder and see the output of the programs you run
+  from GEX (colours stripped, progress lines updated in place). `cd`, `d:` and `cls` work as in cmd and the file list
+  follows `cd`; `set NAME=value` is remembered for later commands. While a program runs, what you type goes to it,
+  and **Stop** ends it with everything it started. Up/Down: history (kept between sessions); Tab: complete file names.
+  Right-click an `.exe`/`.bat`/`.cmd`/`.ps1`/`.py` file > *Run in command line*. Full-screen interactive programs
+  (editors, REPL prompts) still want a real terminal: the *Terminal* button opens one in the same folder.
 - **Everything optional**: *Settings* turns off any tab, the Recycle Bin card, the drive bar, the folder tree, live
   updates... Turned-off features use no memory or CPU, and GEX draws nothing while it sits in the tray.
 
@@ -94,6 +101,7 @@ GEX has two modes; switch with the buttons in the menu bar or **Ctrl+M**, and tu
 | Win+Shift+E | Open GEX from anywhere (configurable) |
 | Ctrl+M | Switch Explorer / Analyzer mode |
 | Ctrl+, | Settings |
+| Ctrl+` | Show / hide the command line (Explorer mode) |
 | Ctrl+1 to Ctrl+5 | Switch Analyzer tabs |
 | Drag outside the names | Box select (Ctrl adds) |
 
@@ -114,6 +122,9 @@ src/FileTree.*            in-memory tree (arena allocated) + live mutations
 src/Watcher.*             ReadDirectoryChangesW live monitor
 src/ShellOps.*            IFileOperation, IContextMenu, clipboard (incl. paste as PNG/TXT), drag & drop, properties
 src/SystemIntegration.*   tray icon, global hotkey, single instance, start with Windows
+src/AppConsole.cpp        built-in command line panel
+src/ConsoleRunner.*       runs commands through cmd.exe with captured output (job object for Stop)
+src/ConsoleLog.*          output lines: ANSI codes, \r progress updates, backspace, tabs
 src/Treemap.*             squarified treemap renderer
 src/IconCache.*           shell icons -> D3D11 textures
 src/FileTypes.*           extension -> media group table and colors

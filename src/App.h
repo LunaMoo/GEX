@@ -6,10 +6,13 @@
 #include "ShellOps.h"
 #include "Treemap.h"
 #include "Watcher.h"
+#include "ConsoleLog.h"
+#include "ConsoleRunner.h"
 #include "SystemIntegration.h"
 #include "imgui.h"
 #include <deque>
 #include <functional>
+#include <map>
 #include <future>
 #include <memory>
 #include <string>
@@ -52,6 +55,9 @@ namespace gex
         bool  recycleCard = true;
         bool  pasteAsFile = true;         // paste copied pictures as .png and text as .txt
         bool  renameAfterPaste = true;
+        bool  consoleEnabled = false;     // Explorer mode: built-in command line available (Ctrl+`)
+        bool  consoleVisible = true;      // ...and currently shown under the file list
+        float consoleSplit = 0.32f;       // fraction of the Explorer view used by the command line
         // desktop integration
         bool  trayIcon = true;
         bool  closeToTray = true;
@@ -160,6 +166,17 @@ namespace gex
         void DrawSettings();
         void ApplySystemSettings();
         bool PasteClipboardAsFile(Node* dir, uint32_t kind);
+
+        // ---- built-in command line (Explorer mode, optional)
+        void DrawConsole(ImVec2 size);
+        void PollConsole();
+        void RunConsoleCommand(const std::string& line);
+        void RunFileInConsole(const std::wstring& path);
+        void ShowConsole(bool show);
+        std::wstring ConsoleDir() const;
+        void LoadConsoleHistory();
+        void SaveConsoleHistory();
+        static int ConsoleInputCallback(struct ImGuiInputTextCallbackData* data);
 
         // ---- navigation / selection
         void Navigate(Node* dir, bool addHistory = true);
@@ -271,6 +288,21 @@ namespace gex
         double                    m_hotkeyRetryAt = 0.0;
         int                       m_hotkeyRetries = 0;
         bool                      m_startWithWindows = false;
+
+        // built-in command line
+        ConsoleLog                m_con;
+        ConsoleRunner             m_conRun;
+        char                      m_conInput[4096] = {};
+        std::vector<std::string>  m_conHistory;
+        int                       m_conHistPos = -1;
+        bool                      m_conHistoryLoaded = false;
+        std::map<std::wstring, std::wstring> m_conEnv;   // "set NAME=value" typed in GEX
+        std::string               m_conCommand;
+        double                    m_conStartedAt = 0.0;
+        bool                      m_conWasRunning = false;
+        bool                      m_conFocus = false;
+        uint64_t                  m_conSeenVersion = 0;
+        int                       m_conSelA = -1, m_conSelB = -1;
         std::vector<shell::DriveInfo> m_drives;
         double                    m_drivesRefreshed = -100.0;
 

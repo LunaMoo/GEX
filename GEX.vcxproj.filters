@@ -10,6 +10,15 @@
     <ClCompile Include="src\App.cpp">
       <Filter>Source</Filter>
     </ClCompile>
+    <ClCompile Include="src\AppConsole.cpp">
+      <Filter>Source</Filter>
+    </ClCompile>
+    <ClCompile Include="src\ConsoleLog.cpp">
+      <Filter>Source</Filter>
+    </ClCompile>
+    <ClCompile Include="src\ConsoleRunner.cpp">
+      <Filter>Source</Filter>
+    </ClCompile>
     <ClCompile Include="src\AppUI.cpp">
       <Filter>Source</Filter>
     </ClCompile>
@@ -70,6 +79,12 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="src\App.h">
+      <Filter>Headers</Filter>
+    </ClInclude>
+    <ClInclude Include="src\ConsoleLog.h">
+      <Filter>Headers</Filter>
+    </ClInclude>
+    <ClInclude Include="src\ConsoleRunner.h">
       <Filter>Headers</Filter>
     </ClInclude>
     <ClInclude Include="src\FileTree.h">

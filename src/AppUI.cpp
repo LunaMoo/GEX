@@ -241,6 +241,15 @@ namespace gex
         }
         ImGui::EndDisabled();
         ImGui::SetItemTooltip(IsBrowse() ? "Refresh (F5)" : "Rescan this folder (F5). Ctrl+F5 rescans everything.");
+        if (IsBrowse() && m_set.consoleEnabled)
+        {
+            ImGui::SameLine(0, 4);
+            const bool on = m_set.consoleVisible;
+            if (on) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+            if (ImGui::Button(g_haveIconFont ? ICON_TERMINAL "##console" : ">_##console")) ShowConsole(!on);
+            if (on) ImGui::PopStyleColor();
+            ImGui::SetItemTooltip("Command line (Ctrl+`)");
+        }
         ImGui::SameLine();
 
         const float filterW = 280.0f * m_uiScale;
@@ -664,6 +673,13 @@ namespace gex
         if (!IsBrowse() && m_set.tabTreemap && node && node->IsDir() && ImGui::MenuItem(IL(ICON_TILES, "Open in Treemap").c_str())) { m_tmRoot = node; m_requestTab = Tab_Treemap; }
         if (node && node->parent != m_cur && ImGui::MenuItem(IL(ICON_CHEVRON, "Go to location in GEX").c_str())) Reveal(node);
         if (single && isDir && ImGui::MenuItem(IL(ICON_TERMINAL, "Open terminal here").c_str())) shell::OpenTerminal(P[0]);
+        if (single && !isDir && IsBrowse() && m_set.consoleEnabled)
+        {
+            const std::string ext = ExtensionOf(ToUtf8(P[0]));
+            if ((ext == "exe" || ext == "bat" || ext == "cmd" || ext == "com" || ext == "ps1" || ext == "py") &&
+                ImGui::MenuItem(IL(ICON_TERMINAL, "Run in command line").c_str()))
+                RunFileInConsole(P[0]);
+        }
         ImGui::Separator();
         if (ImGui::MenuItem(IL(ICON_CUT, "Cut").c_str(), "Ctrl+X")) DoCopy(P, true);
         if (ImGui::MenuItem(IL(ICON_COPY, "Copy").c_str(), "Ctrl+C")) DoCopy(P, false);
@@ -900,7 +916,7 @@ namespace gex
                 { "Shift + right click", "Windows context menu (extended)" }, { "F5", "Refresh (Explorer) / rescan current folder (Analyzer)" },
                 { "Ctrl+F5", "Rescan everything" }, { "Ctrl+F", "Filter current folder" }, { "Ctrl+L, F4, Alt+D", "Type a path" },
                 { "Win+Shift+E (anywhere)", "Open GEX (change it in Settings)" }, { "Ctrl+M", "Switch Explorer / Analyzer mode" },
-                { "Ctrl+,", "Settings" }, { "Ctrl+V with a picture or text", "Paste it as a .png / .txt file" },
+                { "Ctrl+,", "Settings" }, { "Ctrl+`", "Show / hide the command line (Explorer mode)" }, { "Ctrl+V with a picture or text", "Paste it as a .png / .txt file" },
                 { "Ctrl+1 ... Ctrl+5", "Switch Analyzer tabs" }, { "Drag a name", "Drop the files into Explorer / other apps" },
                 { "Drag elsewhere in a list", "Box select (hold Ctrl to add to the selection)" },
             };
@@ -1014,6 +1030,9 @@ namespace gex
                 check("Drive cards above the list", &m_set.explorerDriveBar);
                 if (check("Update the open folder live", &m_set.liveFolder, "Files appear, change and disappear as other programs work") && m_tree && m_cur && IsBrowse())
                     EnterFolder(m_cur);
+                if (check("Command line under the file list (Ctrl+`)", &m_set.consoleEnabled,
+                          "Type cmd commands in the open folder and see the output of the programs you run from GEX") && m_set.consoleEnabled)
+                    ShowConsole(true);
                 if (check("Calculate folder sizes in the background", &m_set.folderSizes,
                           "Scans each sub folder of the open folder in the background. Can keep a hard drive busy in big folders.") && m_tree && m_cur && IsBrowse())
                     EnterFolder(m_cur);

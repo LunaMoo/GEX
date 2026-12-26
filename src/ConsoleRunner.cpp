@@ -97,6 +97,10 @@ namespace gex
 
         // environment block: inherited + "set" done in GEX's command line
         std::map<std::wstring, std::wstring> env = CurrentEnvironment();
+        // output is a pipe: ask Python to print as it goes instead of all at the end
+        bool hasPyUnbuffered = false;
+        for (const auto& kv : env) if (_wcsicmp(kv.first.c_str(), L"PYTHONUNBUFFERED") == 0) hasPyUnbuffered = true;
+        if (!hasPyUnbuffered) env[L"PYTHONUNBUFFERED"] = L"1";
         for (const auto& kv : overrides)
         {
             for (auto it = env.begin(); it != env.end(); ++it)
